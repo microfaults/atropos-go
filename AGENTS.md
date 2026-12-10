@@ -25,24 +25,25 @@ Remotes: `github` (github.com/microfaults, public) is the primary remote; `origi
 
 ## Commands
 
-These mirror `.gitlab-ci.yml` and the `Makefile`.
+These mirror `.github/workflows/ci.yml` and the `Makefile`.
 
 ```bash
 gofmt -l .                      # CI fails if this prints anything
 go vet ./...
 go build ./...                  # also: make build
 go test -count=1 ./...          # also: make test
-go test -race -count=1 ./...    # CI runs this on main/develop only
+go test -race -count=1 ./...    # CI's race job
 ```
 
-- The module targets Go 1.27 (`go 1.27.3` in `go.mod`); CI and the Dockerfiles use `golang:1.27` images. A consumer that re-pins this tree needs Go 1.27.3 or newer.
+- CI is GitHub Actions on Blacksmith runners (`.github/workflows/ci.yml`), on pull requests and on pushes to `main` and `develop`; `.gitlab-ci.yml` is the legacy pipeline of the old `origin` remote. Its jobs are `verify`, `race`, `openapi`, `downstream` and `images` (builds of the sidecar, init and agent Dockerfiles that push nothing, skipped for pull requests from forks).
+- The module targets Go 1.27 (`go 1.27.3` in `go.mod`); CI installs the version `go.mod` names and the Dockerfiles use `golang:1.27` images. A consumer that re-pins this tree needs Go 1.27.3 or newer.
 - OpenAPI: `make openapi` regenerates `docs/swagger.{yaml,json}`; `make openapi-check` regenerates and fails on a diff against the index. It needs `swag` v2.0.0-rc6 built with Go 1.27 (`go install github.com/swaggo/swag/v2/cmd/swag@v2.0.0-rc6`) and python3 with PyYAML. A swag binary built with an older Go cannot parse the Go 1.27 standard library.
-- The CI job `go-integration` clones manteion-go `develop` and builds it against this tree. That is the old push-era manteion, not `feat/atropos-daemon`, so a green job says nothing about the branch that consumes this protocol.
+- The CI job `downstream` checks out manteion-go `feat/atropos-daemon` (repository variable `MANTEION_REF` overrides the branch) and runs `go build` and `go vet` against this tree. It does not run manteion's tests: those are pinned to an atropos commit of manteion's own choosing (`ATROPOS_REF` in manteion's workflow), and `internal/faultcatalog` fails against this tree until manteion's catalog covers `network/packet_loss`.
 
 ## Where the code misleads
 
 - The module path `git.ucsc.edu/microfaults/atropos-go` is only an import path. The code lives on GitHub now; do not rename the module, every consumer imports it under that name.
-- A change here reaches nothing until each consumer re-pins it. manteion builds locally against `worktrees/atropos-pin` (through its untracked `go.work`) and in Docker against `worktrees/atropos-go`, a symlink to `worktrees/atropos-beds-pin`; its CI clones atropos `develop`. The bed services build from their own vendored copy, which on 2026-11-16 matched `atropos-pin`, while the sidecar and agent images came from `atropos-beds-pin`. Three different atropos versions are in play at once.
+- A change here reaches nothing until each consumer re-pins it. manteion builds locally against `worktrees/atropos-pin` (through its untracked `go.work`) and in Docker against `worktrees/atropos-go`, a symlink to `worktrees/atropos-beds-pin`; its CI checks out the atropos commit named by `ATROPOS_REF` in its workflow (`df0886e`, the `atropos-pin` commit). The bed services build from their own vendored copy, which on 2026-11-16 matched `atropos-pin`, while the sidecar and agent images came from `atropos-beds-pin`. Three different atropos versions are in play at once.
 - `types.go` aliases `internal/wire`, and manteion imports those types and `faultparams` directly. A wire change breaks manteion's build; a `faultparams` change changes which faults manteion's catalog accepts, depending on which pin manteion was built from.
 - `network/packet_loss` and `latency` with `mechanism: netem` only run on an `atroposd` sidecar whose node agent advertises `netem`. manteion's capability filter drops the `netem` capability and filters by category only, so it sends these rules to every network-capable instance. The older vendored SDK in the beds fails to decode them; newer in-process hosts report them as unsupported.
 - Reporting a rule as `unsupported` or under `errors` fails nothing. manteion's convergence barrier only checks the observed generation (and replay-set state on frozen services), so a phase whose fault no instance can run still converges and is recorded as a fault phase.
