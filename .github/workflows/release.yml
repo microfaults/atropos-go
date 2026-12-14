@@ -1,0 +1,157 @@
+# Every push to main (in practice, every merged pull request) becomes a
+# release: checks, then three linux/amd64 images on ghcr.io, then a tag and a
+# GitHub release. The tag is what Go consumers require, so it is created last
+# and never moved: the module proxy keeps the first copy it sees.
+#
+# The version comes from the latest vX.Y.Z tag and the merged pull request's
+# labels: no label bumps the minor (v0.3.1 -> v0.4.0), `release:major` bumps
+# the major (-> v1.0.0), `release:patch` the patch (-> v0.3.2), and
+# `release:skip` releases nothing. release-preview.yml shows the version on
+# the pull request before it merges.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version part to bump
+        type: choice
+        options: [minor, major, patch]
+        default: minor
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/checks.yml
+    with:
+      arch: arm64
+
+  version:
+    if: github.ref == 'refs/heads/main'
+    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: next
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUMP_INPUT: ${{ inputs.bump }}
+        run: |
+          # Only plain vX.Y.Z tags count; the repository also has -alpha tags.
+          plain='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          # A rerun of an already released commit keeps its version.
+          version=$(git tag --points-at HEAD | grep -E "$plain" | head -n 1 || true)
+          if [ -z "$version" ]; then
+            if [ -n "$BUMP_INPUT" ]; then
+              bump=$BUMP_INPUT
+            else
+              labels=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '.[0].labels[]?.name')
+              bump=$(printf '%s\n' "$labels" | bash scripts/next-version.sh --bump-from-labels)
+            fi
+            if [ "$bump" = skip ]; then
+              echo "release:skip is set; nothing to release."
+              exit 0
+            fi
+            latest=$(git tag --list 'v*' --sort=-v:refname | grep -E "$plain" | head -n 1 || true)
+            version=$(bash scripts/next-version.sh "${latest:-v0.0.0}" "$bump")
+            echo "$bump bump: ${latest:-none} -> $version"
+          fi
+          # Go refuses v2 and later unless the module path ends in /vN.
+          bash scripts/check-module-major.sh "$version" go.mod
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  # linux/amd64 on an x64 runner: the final stages run apk, which would need
+  # emulation on an arm64 runner.
+  image:
+    needs: [checks, version]
+    if: needs.version.outputs.version != ''
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: atroposd
+            file: deploy/sidecar/Dockerfile
+            context: .
+          - name: atropos-init
+            file: deploy/sidecar/Dockerfile.init
+            context: deploy/sidecar
+          - name: atropos-agent
+            file: deploy/agent/Dockerfile
+            context: .
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      # ghcr.io/microfaults/atropos-go/<name>
+      IMAGE: ghcr.io/${{ github.repository }}/${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d # v2.4.0
+        with:
+          cache-key: ${{ matrix.file }}-x64
+      - name: Log in to ghcr.io
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - uses: useblacksmith/build-push-action@9b0579bbec7a6cad2f171596c57e7ac1e7658850 # v2.3.0
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ env.VERSION }}
+            ${{ env.IMAGE }}:latest
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.licenses=Apache-2.0
+
+  # Last, so a tag only exists for a commit whose images were all pushed.
+  # The notes are the version's CHANGELOG.md section, when it has one,
+  # followed by GitHub's generated list of merged pull requests.
+  release:
+    needs: [version, image]
+    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "$VERSION is already released."
+            exit 0
+          fi
+          bash scripts/changelog-section.sh "$VERSION" CHANGELOG.md > notes.md || : > notes.md
+          gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "$VERSION" \
+            --notes-file notes.md --generate-notes

@@ -25,7 +25,7 @@ Remotes: `github` (github.com/microfaults, public) is the primary remote; `origi
 
 ## Commands
 
-These mirror `.github/workflows/ci.yml` and the `Makefile`.
+These mirror `.github/workflows/checks.yml` and the `Makefile`.
 
 ```bash
 gofmt -l .                      # CI fails if this prints anything
@@ -33,9 +33,12 @@ go vet ./...
 go build ./...                  # also: make build
 go test -count=1 ./...          # also: make test
 go test -race -count=1 ./...    # CI's race job
+bash scripts/test-release-scripts.sh   # the release scripts' own tests, part of CI's verify job
 ```
 
-- CI is GitHub Actions on Blacksmith runners (`.github/workflows/ci.yml`), on pull requests and on pushes to `main` and `develop`; `.gitlab-ci.yml` is the legacy pipeline of the old `origin` remote. Its jobs are `verify`, `race`, `openapi`, `downstream` and `images` (builds of the sidecar, init and agent Dockerfiles that push nothing, skipped for pull requests from forks).
+- CI is GitHub Actions on Blacksmith runners. `.github/workflows/checks.yml` holds the jobs and is called by the other workflows: `verify`, `race`, `openapi`, `downstream`, `image` (a matrix that builds the sidecar, init and agent Dockerfiles and pushes nothing, skipped for pull requests from forks) and `images` (one result for the three builds, the name a branch rule requires). `ci.yml` runs them on arm64 for every pull request and every push to `develop`, so the checks show up as `arm64 / verify` and so on. `ci-x64.yml` runs them on x64 only for a pull request labelled `ci:x64` or when started by hand.
+- Releases: every push to `main` runs `release.yml`, which runs the checks, pushes `atroposd`, `atropos-init` and `atropos-agent` (linux/amd64) to `ghcr.io/microfaults/atropos-go/<name>`, then creates the tag and the GitHub release. The version is the latest plain `vX.Y.Z` tag bumped by the merged pull request's label: none bumps the minor, `release:major` the major, `release:patch` the patch, `release:skip` releases nothing. `scripts/check-module-major.sh` stops a v2 or later release while the module path has no `/vN` suffix. The tag is what Go consumers require and the module proxy never forgets one, so a bad release is fixed by a new patch version, never by moving a tag.
+- A pull request into `main` also runs `release-preview.yml`: it prints the version the merge will release and fails until `CHANGELOG.md` has a `## vX.Y.Z` section for it. Rename `## Unreleased` in that pull request; `release.yml` uses the section as the release notes.
 - The module targets Go 1.27 (`go 1.27.3` in `go.mod`); CI installs the version `go.mod` names and the Dockerfiles use `golang:1.27` images. A consumer that re-pins this tree needs Go 1.27.3 or newer.
 - OpenAPI: `make openapi` regenerates `docs/swagger.{yaml,json}`; `make openapi-check` regenerates and fails on a diff against the index. It needs `swag` v2.0.0-rc6 built with Go 1.27 (`go install github.com/swaggo/swag/v2/cmd/swag@v2.0.0-rc6`) and python3 with PyYAML. A swag binary built with an older Go cannot parse the Go 1.27 standard library.
 - The CI job `downstream` checks out manteion-go `feat/atropos-daemon` (repository variable `MANTEION_REF` overrides the branch) and runs `go build` and `go vet` against this tree. It does not run manteion's tests: those are pinned to an atropos commit of manteion's own choosing (`ATROPOS_REF` in manteion's workflow), and `internal/faultcatalog` fails against this tree until manteion's catalog covers `network/packet_loss`.
