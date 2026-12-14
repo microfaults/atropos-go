@@ -4,6 +4,16 @@ All notable changes to atropos-go are documented in this file.
 
 ## Unreleased
 
+### Added — Licence and releases
+
+- **Apache-2.0.** The repository carries `LICENSE` and `NOTICE`.
+- **Releases from `main`.** Every merge into `main` is released: a `vX.Y.Z` tag, a GitHub release, and the `atroposd`, `atropos-init` and `atropos-agent` images for linux/amd64 on `ghcr.io/microfaults/atropos-go/<name>`. The merged pull request's label picks the bump (none: minor, `release:major`, `release:patch`, `release:skip`).
+- **CI on arm64.** The checks run on arm64 runners for every pull request and every push to `develop`; the `ci:x64` label reruns them on x64.
+
+### Removed
+
+- `.gitlab-ci.yml` and `setup-remotes.sh`, both left over from the GitLab remote.
+
 ### Fixed — The memory fault returns its memory
 
 - **Released when it ends.** However the memory fault ends (its duration runs out, `Stop`, a cancelled parent context, during ramp-up or ramp-down), it drops its chunks and calls `debug.FreeOSMemory` before delivering its result, so the target's RSS falls as the fault ends. Before, a slowly allocating service kept the pages resident for minutes, and a later memory fault reused them, invisible in RSS.

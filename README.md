@@ -398,17 +398,43 @@ docker build -f deploy/sidecar/Dockerfile.init -t atropos-init:dev deploy/sideca
 
 `deploy/agent/README.md` covers the agent image and DaemonSet.
 
-## Continuous integration
+## Continuous integration and releases
 
-`.github/workflows/ci.yml` runs on [Blacksmith](https://www.blacksmith.sh) runners for every pull request and every push to `main` or `develop`. Its jobs:
+The workflows run on [Blacksmith](https://www.blacksmith.sh) runners.
 
-- `verify`: gofmt, `go vet`, `go build`, `go test`.
+| Workflow | Runs on | What it does |
+|---|---|---|
+| `ci.yml` | every pull request, every push to `develop` | the checks, on arm64 |
+| `ci-x64.yml` | a pull request labelled `ci:x64`, or started by hand | the same checks, on x64 |
+| `release-preview.yml` | a pull request into `main` | prints the version the merge will release; fails until `CHANGELOG.md` has its section |
+| `release.yml` | every push to `main` | the checks, three images, a tag and a GitHub release |
+
+The checks live in `checks.yml`:
+
+- `verify`: gofmt, `go vet`, `go build`, `go test`, and the release scripts' own tests.
 - `race`: `go test -race`.
 - `openapi`: `make openapi-check`.
 - `downstream`: checks out manteion-go beside this tree and runs `go build` and `go vet` there, so a change that breaks the control plane's build fails here. It does not run manteion's tests.
-- `images`: builds the sidecar, init and agent Dockerfiles and pushes nothing. It is skipped for pull requests from forks because it writes to a shared layer cache.
+- `image` and `images`: build the sidecar, init and agent Dockerfiles and push nothing; `images` is the one result for the three builds. Both are skipped for pull requests from forks because the builds write to a shared layer cache.
 
-Actions are pinned by commit and Dependabot proposes the updates.
+Actions are pinned by commit and Dependabot proposes updates for them, for Go modules and for the Dockerfiles' base images.
+
+### Releases
+
+A merge into `main` releases a version. The label on the merged pull request picks it:
+
+| Label | Bump | Example |
+|---|---|---|
+| none | minor | `v0.3.1` to `v0.4.0` |
+| `release:major` | major | `v0.3.1` to `v1.0.0` |
+| `release:patch` | patch | `v0.3.1` to `v0.3.2` |
+| `release:skip` | nothing is released | |
+
+A release pushes `atroposd`, `atropos-init` and `atropos-agent` for linux/amd64 to `ghcr.io/microfaults/atropos-go/<name>`, tagged with the version and `latest`, then creates the git tag and a GitHub release whose notes start with the version's `CHANGELOG.md` section.
+
+Before the merge, rename `## Unreleased` in `CHANGELOG.md` to `## vX.Y.Z`; `release-preview.yml` names the version and fails until that section exists.
+
+Tags are permanent. The Go module proxy keeps the first copy of a version it sees, so a bad release is followed by a patch release and its tag stays where it is. A release from `v2` on also needs the module path to end in `/v2`; the release stops if it does not.
 
 ## Layout
 
