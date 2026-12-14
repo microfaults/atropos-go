@@ -17,11 +17,11 @@ zeus sends load to the bed. Each bed service embeds atropos, and every atropos i
 
 Default checkouts lag by months. Before reading code, run `git worktree list` and `git branch -a --sort=-committerdate` and work in the newest tree. On 2026-11-16 those were: atropos-go `feat/atroposd` in `atropos-go/.claude/worktrees/elated-shannon-771fa0`; manteion-go and service-beds `feat/atropos-daemon` in `worktrees/manteion-atropos-daemon` and `worktrees/service-beds-atropos-daemon`; zeus-go `develop` in its main checkout; manteion-ui `mock-mode` in `manteion-ui/.claude/worktrees/mock-mode`. None of them was merged yet.
 
-The lab is a single-node k3s on a home-LAN box at `10.0.0.250`. Since 2026-11-18 the lab runs there in namespace `faults-lab`: manteion with Postgres, zeus, the lean Go bed (service-beds overlay `demo`), Prometheus and an OTel collector agent, deployed only with service-beds' `scripts/lab-up.sh`. zeus runs in the cluster, not on the owner's Mac; Tempo, Loki and Grafana are not deployed. ssh works as a normal user (`<user>@10.0.0.250`, key auth) with no sudo, and kubectl works for that user. The box also runs the owner's unrelated services; leave everything outside `faults-lab` alone. The UCSC VMs (vm1, vm2, `2262-cse115b-0*.be.ucsc.edu`) are retired, so docs, manifests and scripts that name them describe history. The box is unreachable off that LAN: run `nc -z -G 5 10.0.0.250 22` before any deploy step, and check on the host what is actually deployed.
+The lab is a single-node k3s on a home-LAN box at `10.0.0.250`. Since 2026-11-18 the lab runs there in namespace `faults-lab`: manteion with Postgres, zeus, the lean Go bed (service-beds overlay `demo`), Prometheus and an OTel collector agent, deployed only with service-beds' `scripts/lab-up.sh`. zeus runs in the cluster, not on the owner's Mac; Tempo, Loki and Grafana are not deployed. ssh works as a normal user (`<user>@10.0.0.250`, key auth) with no sudo, and kubectl works for that user. The box also runs the owner's unrelated services; leave everything outside `faults-lab` alone. The box is unreachable off that LAN: run `nc -z -G 5 10.0.0.250 22` before any deploy step, and check on the host what is actually deployed.
 
 The cross-repo knowledge base is `faults-lab/docs` (not under git). `research/` is still valid background. `ONBOARDING-TLDR.md`, `STATUS-2026-08-19.md`, `design/DESIGN-CALLS-cachebox-2026-07-30.md` and the generated `api/` pages predate the pull-based desired-state protocol and the new host; read them as history.
 
-Remotes: `github` (github.com/microfaults, public) is the primary remote; `origin` (git.ucsc.edu) is legacy.
+Remote: `github` (github.com/microfaults, public).
 
 ## Commands
 
@@ -55,14 +55,13 @@ bash scripts/test-release-scripts.sh   # the release scripts' own tests, part of
 - The SDK reads at most 1 MiB of a desired-state body (`io.LimitReader(resp.Body, 1<<20)` in `internal/instrument/manteion_client.go`). manteion has no matching cap, so an oversized rule set would fail to decode on every poll.
 - `Config.Version` wins over `MANTEION_SERVICE_VERSION`. The bed services hard-code `Version: "0.1.0"`, so the env var their manifests set is ignored.
 - The protocol contract `docs/plans/2026-10-30-desired-state-protocol.md` is wrong in two places: §4 says the kill switch writes a killed flag (manteion has none; it disables the service's rules and cancels its fault configs), and §5 says the bed vendors the SDK and upgrades together with it (not true today, see above).
-- The README's "Current State" table says "shipped on `main`"; it describes this unmerged `feat/atroposd` branch.
 - Metric names (`atropos_cachebox_hits_total`, `atropos_cachebox_misses_total`, `http_server_*`, ...) are what the Grafana dashboards in `service-beds/observability/` query. Renaming one breaks a dashboard silently.
 - Everything in `docs/plans/` except the protocol contract is an executed plan, kept as history.
 
 ## Conventions
 
 - Commits use conventional-commit subjects with a scope, for example `feat(netem): ...` or `fix(agent): ...`. Make one commit per request and stage files by name, not with `git add -A`.
-- The owner manages branches and merges. Do not push or open pull or merge requests unless asked; when asked to push, use `github`, not `origin`.
+- The owner manages branches and merges. Do not push or open pull or merge requests unless asked; when asked to push, use `github`.
 - `docs/` describes current reality only. Brainstorming specs and implementation plans go under `docs/superpowers/`, which is gitignored here and stays local; when work ships, update the knowledge-base doc instead of committing the plan.
 - Handler changes need regenerated `docs/swagger.{yaml,json}` in the same commit; see `docs/openapi-conventions.md`.
 

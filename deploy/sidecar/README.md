@@ -20,7 +20,7 @@ docker build -f deploy/sidecar/Dockerfile.init -t atropos-init:dev deploy/sideca
 
 ## Verify the node first (M2 preconditions, design §5.2)
 
-On VM1 (k3s), before the first rollout:
+On the k3s node, before the first rollout:
 
 ```bash
 uname -r                              # kernel; conntrack/nat REDIRECT
