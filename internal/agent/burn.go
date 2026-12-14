@@ -32,9 +32,10 @@ type childConfig struct {
 
 // Burn is a running stress child placed in a target cgroup.
 type Burn struct {
-	cmd  *exec.Cmd
-	done chan Result
-	pid  int
+	cmd    *exec.Cmd
+	done   chan Result
+	exited chan struct{} // closed once the child has been reaped
+	pid    int
 }
 
 // StartBurn runs `self stress` as a child, moves it into cgroupDir before
@@ -56,7 +57,7 @@ func StartBurn(ctx context.Context, self, cgroupDir string, req wire.FaultReques
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("agent: start stress child: %w", err)
 	}
-	b := &Burn{cmd: cmd, done: make(chan Result, 1), pid: cmd.Process.Pid}
+	b := &Burn{cmd: cmd, done: make(chan Result, 1), exited: make(chan struct{}), pid: cmd.Process.Pid}
 	fail := func(err error) (*Burn, error) {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
@@ -120,6 +121,7 @@ func StartBurn(ctx context.Context, self, cgroupDir string, req wire.FaultReques
 			res = &Result{Error: msg}
 		}
 		b.done <- *res
+		close(b.exited)
 	}()
 	return b, nil
 }
@@ -129,14 +131,15 @@ func (b *Burn) Done() <-chan Result { return b.done }
 
 // Stop asks the child to end the fault now (SIGTERM → it cancels its
 // context and reports the truncated duration); Kill follows if it does not
-// exit.
+// exit. The kill timer watches exited, never done: done holds the one
+// result, and a second receiver on it would take it from the caller.
 func (b *Burn) Stop() {
 	_ = b.cmd.Process.Signal(syscall.SIGTERM)
 	go func() {
 		select {
 		case <-time.After(10 * time.Second):
 			_ = b.cmd.Process.Kill()
-		case <-b.done:
+		case <-b.exited:
 		}
 	}()
 }
