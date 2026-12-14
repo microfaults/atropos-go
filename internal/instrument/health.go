@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/wire"
+	"github.com/microfaults/atropos-go/internal/wire"
 )
 
 // HealthHandler reports SDK health as JSON (mounted at /atropos/health).

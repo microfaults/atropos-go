@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/evaluator"
-	"git.ucsc.edu/microfaults/atropos-go/internal/fault"
-	"git.ucsc.edu/microfaults/atropos-go/internal/fault/inline"
-	"git.ucsc.edu/microfaults/atropos-go/internal/interceptor"
-	"git.ucsc.edu/microfaults/atropos-go/internal/wire"
+	"github.com/microfaults/atropos-go/internal/evaluator"
+	"github.com/microfaults/atropos-go/internal/fault"
+	"github.com/microfaults/atropos-go/internal/fault/inline"
+	"github.com/microfaults/atropos-go/internal/interceptor"
+	"github.com/microfaults/atropos-go/internal/wire"
 )
 
 func TestFaultAdmin_PostCPUStress(t *testing.T) {

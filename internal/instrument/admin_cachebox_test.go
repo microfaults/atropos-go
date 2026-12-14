@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/cachebox"
+	"github.com/microfaults/atropos-go/internal/cachebox"
 )
 
 func TestCacheBoxAdminHandler(t *testing.T) {

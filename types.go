@@ -6,8 +6,8 @@
 package atropos
 
 import (
-	"git.ucsc.edu/microfaults/atropos-go/internal/interceptor"
-	"git.ucsc.edu/microfaults/atropos-go/internal/wire"
+	"github.com/microfaults/atropos-go/internal/interceptor"
+	"github.com/microfaults/atropos-go/internal/wire"
 )
 
 // Interceptor ties the evaluator, fault execution, and OTel together. It is

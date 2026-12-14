@@ -12,10 +12,10 @@ import (
 	"slices"
 	"time"
 
-	"git.ucsc.edu/microfaults/atropos-go/faultparams"
-	"git.ucsc.edu/microfaults/atropos-go/internal/agent"
-	"git.ucsc.edu/microfaults/atropos-go/internal/instrument"
-	"git.ucsc.edu/microfaults/atropos-go/internal/proxy"
+	"github.com/microfaults/atropos-go/faultparams"
+	"github.com/microfaults/atropos-go/internal/agent"
+	"github.com/microfaults/atropos-go/internal/instrument"
+	"github.com/microfaults/atropos-go/internal/proxy"
 )
 
 // Addrs are the bound addresses Run reports through Config.OnReady.

@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/cachebox"
-	"git.ucsc.edu/microfaults/atropos-go/internal/wire"
+	"github.com/microfaults/atropos-go/internal/cachebox"
+	"github.com/microfaults/atropos-go/internal/wire"
 )
 
 // cacheBoxFidelityHandler serves

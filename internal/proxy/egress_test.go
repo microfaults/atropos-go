@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/instrument"
-	"git.ucsc.edu/microfaults/atropos-go/internal/interceptor"
+	"github.com/microfaults/atropos-go/internal/instrument"
+	"github.com/microfaults/atropos-go/internal/interceptor"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"

@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/fault/network"
-	"git.ucsc.edu/microfaults/atropos-go/internal/instrument"
-	"git.ucsc.edu/microfaults/atropos-go/internal/interceptor"
+	"github.com/microfaults/atropos-go/internal/fault/network"
+	"github.com/microfaults/atropos-go/internal/instrument"
+	"github.com/microfaults/atropos-go/internal/interceptor"
 )
 
 func TestParseSockaddrIn(t *testing.T) {

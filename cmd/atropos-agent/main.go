@@ -20,7 +20,7 @@ import (
 	"strings"
 	"syscall"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/agent"
+	"github.com/microfaults/atropos-go/internal/agent"
 )
 
 type multiFlag []string

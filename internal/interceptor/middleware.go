@@ -8,9 +8,9 @@ import (
 	"strconv"
 	"strings"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/evaluator"
-	inlinefault "git.ucsc.edu/microfaults/atropos-go/internal/fault/inline"
-	"git.ucsc.edu/microfaults/atropos-go/internal/trace"
+	"github.com/microfaults/atropos-go/internal/evaluator"
+	inlinefault "github.com/microfaults/atropos-go/internal/fault/inline"
+	"github.com/microfaults/atropos-go/internal/trace"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/baggage"

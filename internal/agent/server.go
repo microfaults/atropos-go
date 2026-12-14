@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"git.ucsc.edu/microfaults/atropos-go/faultparams"
+	"github.com/microfaults/atropos-go/faultparams"
 )
 
 // Server executes resource faults and netem network faults for sidecars

@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"log/slog"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/cachebox"
-	"git.ucsc.edu/microfaults/atropos-go/internal/evaluator"
-	fault "git.ucsc.edu/microfaults/atropos-go/internal/fault"
-	inlinefault "git.ucsc.edu/microfaults/atropos-go/internal/fault/inline"
-	"git.ucsc.edu/microfaults/atropos-go/internal/trace"
+	"github.com/microfaults/atropos-go/internal/cachebox"
+	"github.com/microfaults/atropos-go/internal/evaluator"
+	fault "github.com/microfaults/atropos-go/internal/fault"
+	inlinefault "github.com/microfaults/atropos-go/internal/fault/inline"
+	"github.com/microfaults/atropos-go/internal/trace"
 
 	"go.opentelemetry.io/otel/attribute"
 	oteltrace "go.opentelemetry.io/otel/trace"

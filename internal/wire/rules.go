@@ -1,6 +1,6 @@
 package wire
 
-import "git.ucsc.edu/microfaults/atropos-go/internal/evaluator"
+import "github.com/microfaults/atropos-go/internal/evaluator"
 
 // CompiledRule is the wire format received from manteion's poll/register
 // endpoints. Manteion resolves FaultSpec references and inlines config;

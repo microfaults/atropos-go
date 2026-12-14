@@ -12,10 +12,10 @@ import (
 	"net/http"
 	"time"
 
-	"git.ucsc.edu/microfaults/atropos-go/faultparams"
-	"git.ucsc.edu/microfaults/atropos-go/internal/fault"
-	"git.ucsc.edu/microfaults/atropos-go/internal/instrument"
-	"git.ucsc.edu/microfaults/atropos-go/internal/wire"
+	"github.com/microfaults/atropos-go/faultparams"
+	"github.com/microfaults/atropos-go/internal/fault"
+	"github.com/microfaults/atropos-go/internal/instrument"
+	"github.com/microfaults/atropos-go/internal/wire"
 )
 
 // AgentFault is the sidecar-side fault.Fault for a resource rule: Start

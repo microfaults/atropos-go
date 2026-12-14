@@ -14,7 +14,7 @@ package agent
 import (
 	"time"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/wire"
+	"github.com/microfaults/atropos-go/internal/wire"
 )
 
 // DefaultSocket is where the agent listens and sidecars connect (a hostPath

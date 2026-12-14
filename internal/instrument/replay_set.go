@@ -16,9 +16,9 @@ import (
 	"sync"
 	"time"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/cachebox"
-	"git.ucsc.edu/microfaults/atropos-go/internal/metrics"
-	"git.ucsc.edu/microfaults/atropos-go/internal/wire"
+	"github.com/microfaults/atropos-go/internal/cachebox"
+	"github.com/microfaults/atropos-go/internal/metrics"
+	"github.com/microfaults/atropos-go/internal/wire"
 )
 
 // replaySetChunkBytes is the size of one Range request against a replay-set

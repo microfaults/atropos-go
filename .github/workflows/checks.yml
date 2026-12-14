@@ -92,6 +92,20 @@ jobs:
           cache-dependency-path: |
             atropos-go/go.sum
             manteion-go/go.sum
+      # Build manteion-go against this checkout, whatever atropos-go version
+      # its go.mod names. While manteion-go still imports the module under
+      # its old git.ucsc.edu path, rewrite that path first; the rewrite is a
+      # no-op once manteion-go has moved and can then be deleted.
+      - name: Point manteion-go at this tree
+        working-directory: manteion-go
+        run: |
+          old=git.ucsc.edu/microfaults/atropos-go
+          new=github.com/microfaults/atropos-go
+          if grep -q "$old" go.mod; then
+            grep -rl --include='*.go' "$old" . | xargs sed -i "s#$old#$new#g"
+            go mod edit -droprequire "$old" -dropreplace "$old" -require "$new@v0.0.0"
+          fi
+          go mod edit -replace "$new=../atropos-go"
       - name: Build and vet manteion-go against this tree
         working-directory: manteion-go
         run: |

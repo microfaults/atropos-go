@@ -3,7 +3,7 @@ package wire
 import (
 	"time"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/cachebox"
+	"github.com/microfaults/atropos-go/internal/cachebox"
 )
 
 // CacheBoxContext (wire spec §W1) is the authoritative-end-to-end bundle

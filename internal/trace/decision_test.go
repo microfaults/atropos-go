@@ -217,7 +217,7 @@ func TestDecisionEnabled_AsksTheRegisteredProvider(t *testing.T) {
 // queries and dashboards select on them, so they are spelled out here.
 func TestDecision_WireNames(t *testing.T) {
 	for got, want := range map[string]string{
-		DecisionLoggerName: "git.ucsc.edu/microfaults/atropos-go/decision",
+		DecisionLoggerName: "github.com/microfaults/atropos-go/decision",
 		EventDecision:      "atropos.decision",
 		AttrRuleName:       "atropos.rule.name",
 		AttrReason:         "atropos.reason",

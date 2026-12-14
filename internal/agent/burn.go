@@ -13,11 +13,11 @@ import (
 	"syscall"
 	"time"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/fault"
-	"git.ucsc.edu/microfaults/atropos-go/internal/fault/resource/cpu"
-	"git.ucsc.edu/microfaults/atropos-go/internal/fault/resource/memory"
-	"git.ucsc.edu/microfaults/atropos-go/internal/instrument"
-	"git.ucsc.edu/microfaults/atropos-go/internal/wire"
+	"github.com/microfaults/atropos-go/internal/fault"
+	"github.com/microfaults/atropos-go/internal/fault/resource/cpu"
+	"github.com/microfaults/atropos-go/internal/fault/resource/memory"
+	"github.com/microfaults/atropos-go/internal/instrument"
+	"github.com/microfaults/atropos-go/internal/wire"
 )
 
 // ChildEnv marks a process as the agent's stress child.

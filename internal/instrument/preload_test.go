@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/cachebox"
-	"git.ucsc.edu/microfaults/atropos-go/internal/wire"
+	"github.com/microfaults/atropos-go/internal/cachebox"
+	"github.com/microfaults/atropos-go/internal/wire"
 )
 
 func doPreloadRequest(t *testing.T, handler http.Handler, path string, body any) *httptest.ResponseRecorder {

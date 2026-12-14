@@ -1,7 +1,7 @@
 package atroposd
 
 import (
-	"git.ucsc.edu/microfaults/atropos-go/internal/agent"
+	"github.com/microfaults/atropos-go/internal/agent"
 
 	"os"
 	"path/filepath"

@@ -13,7 +13,7 @@ import (
 
 // loggerScopeName is the instrumentation scope of the records the SDK's
 // default logger sends through the OpenTelemetry slog bridge.
-const loggerScopeName = "git.ucsc.edu/microfaults/atropos-go"
+const loggerScopeName = "github.com/microfaults/atropos-go"
 
 // NewLogger returns the SDK's default logger: JSON lines on w at Info and
 // above, teed into the OpenTelemetry slog bridge on lp, whose records carry the

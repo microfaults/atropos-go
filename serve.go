@@ -9,7 +9,7 @@ import (
 	"os"
 	"sync"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/instrument"
+	"github.com/microfaults/atropos-go/internal/instrument"
 
 	otellog "go.opentelemetry.io/otel/log"
 	oteltrace "go.opentelemetry.io/otel/trace"

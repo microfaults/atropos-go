@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/metrics"
+	"github.com/microfaults/atropos-go/internal/metrics"
 )
 
 // overhead accumulates the upstream round-trip time of one proxied request

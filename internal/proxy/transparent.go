@@ -7,7 +7,7 @@ import (
 	"net/http/httputil"
 	"strconv"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/instrument"
+	"github.com/microfaults/atropos-go/internal/instrument"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"

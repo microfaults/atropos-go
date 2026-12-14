@@ -3,7 +3,7 @@ package atropos
 import (
 	"sync/atomic"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/instrument"
+	"github.com/microfaults/atropos-go/internal/instrument"
 )
 
 // globalClient is set by Serve so Health() works without threading the
