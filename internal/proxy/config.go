@@ -10,7 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/interceptor"
+	"github.com/microfaults/atropos-go/internal/interceptor"
 )
 
 // EgressListener is one explicit-mode egress port: the app dials Listen

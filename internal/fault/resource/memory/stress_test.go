@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/fault"
+	"github.com/microfaults/atropos-go/internal/fault"
 )
 
 func newStress(load float64, duration, rampUp, rampDown time.Duration, chunkSize int, thrashing bool, thrashWorkers int) *Stress {

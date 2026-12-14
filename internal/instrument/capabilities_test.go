@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/fault"
-	"git.ucsc.edu/microfaults/atropos-go/internal/fault/inline"
-	"git.ucsc.edu/microfaults/atropos-go/internal/fault/network"
-	"git.ucsc.edu/microfaults/atropos-go/internal/interceptor"
-	"git.ucsc.edu/microfaults/atropos-go/internal/metrics"
-	"git.ucsc.edu/microfaults/atropos-go/internal/wire"
+	"github.com/microfaults/atropos-go/internal/fault"
+	"github.com/microfaults/atropos-go/internal/fault/inline"
+	"github.com/microfaults/atropos-go/internal/fault/network"
+	"github.com/microfaults/atropos-go/internal/interceptor"
+	"github.com/microfaults/atropos-go/internal/metrics"
+	"github.com/microfaults/atropos-go/internal/wire"
 )
 
 // unsupportedCount sums atropos_rules_unsupported_total{category} over every

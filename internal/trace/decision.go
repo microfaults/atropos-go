@@ -10,7 +10,7 @@ import (
 )
 
 // DecisionLoggerName is the instrumentation scope of the decision events.
-const DecisionLoggerName = "git.ucsc.edu/microfaults/atropos-go/decision"
+const DecisionLoggerName = "github.com/microfaults/atropos-go/decision"
 
 // Decision is one applied decision, as its atropos.decision event reports it.
 // FaultID is the fault run's id (empty for a cache-box action); ExperimentID

@@ -12,9 +12,9 @@ import (
 	"strconv"
 	"strings"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/agent"
-	"git.ucsc.edu/microfaults/atropos-go/internal/proxy"
-	"git.ucsc.edu/microfaults/atropos-go/internal/wire"
+	"github.com/microfaults/atropos-go/internal/agent"
+	"github.com/microfaults/atropos-go/internal/proxy"
+	"github.com/microfaults/atropos-go/internal/wire"
 
 	oteltrace "go.opentelemetry.io/otel/trace"
 	"gopkg.in/yaml.v3"

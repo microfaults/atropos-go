@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/cachebox"
+	"github.com/microfaults/atropos-go/internal/cachebox"
 )
 
 func TestWireContract_JSONRoundTrip(t *testing.T) {

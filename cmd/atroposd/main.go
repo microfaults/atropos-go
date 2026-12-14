@@ -19,7 +19,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/atroposd"
+	"github.com/microfaults/atropos-go/internal/atroposd"
 
 	"gopkg.in/yaml.v3"
 )

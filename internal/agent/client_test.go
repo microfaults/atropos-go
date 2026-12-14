@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/fault"
-	"git.ucsc.edu/microfaults/atropos-go/internal/instrument"
+	"github.com/microfaults/atropos-go/internal/fault"
+	"github.com/microfaults/atropos-go/internal/instrument"
 )
 
 func TestAgentFault_StartStopThroughTheSocket(t *testing.T) {

@@ -17,8 +17,8 @@ import (
 	"strconv"
 	"time"
 
-	"git.ucsc.edu/microfaults/atropos-go/faultparams"
-	"git.ucsc.edu/microfaults/atropos-go/internal/wire"
+	"github.com/microfaults/atropos-go/faultparams"
+	"github.com/microfaults/atropos-go/internal/wire"
 )
 
 // NetemSpec is a validated netem fault. Target is the envelope's host[:port]

@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/fault/network"
+	"github.com/microfaults/atropos-go/internal/fault/network"
 )
 
 // HijackMode says how the egress handler must take over the app-facing

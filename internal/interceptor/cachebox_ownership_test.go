@@ -3,7 +3,7 @@ package interceptor
 import (
 	"testing"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/cachebox"
+	"github.com/microfaults/atropos-go/internal/cachebox"
 )
 
 // TestReplayLookupRefusesForeignReplaySet pins the ownership gate: a

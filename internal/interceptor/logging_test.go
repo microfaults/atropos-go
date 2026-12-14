@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/evaluator"
-	"git.ucsc.edu/microfaults/atropos-go/internal/trace"
+	"github.com/microfaults/atropos-go/internal/evaluator"
+	"github.com/microfaults/atropos-go/internal/trace"
 
 	oteltrace "go.opentelemetry.io/otel/trace"
 )

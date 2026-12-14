@@ -10,7 +10,7 @@ import (
 	"os"
 	"time"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/wire"
+	"github.com/microfaults/atropos-go/internal/wire"
 )
 
 // connectManteion connects this SDK to the manteion control plane.

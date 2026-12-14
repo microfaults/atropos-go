@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/evaluator"
-	fault "git.ucsc.edu/microfaults/atropos-go/internal/fault"
-	"git.ucsc.edu/microfaults/atropos-go/internal/fault/inline"
-	"git.ucsc.edu/microfaults/atropos-go/internal/trace"
+	"github.com/microfaults/atropos-go/internal/evaluator"
+	fault "github.com/microfaults/atropos-go/internal/fault"
+	"github.com/microfaults/atropos-go/internal/fault/inline"
+	"github.com/microfaults/atropos-go/internal/trace"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"

@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/cachebox"
-	fault "git.ucsc.edu/microfaults/atropos-go/internal/fault"
+	"github.com/microfaults/atropos-go/internal/cachebox"
+	fault "github.com/microfaults/atropos-go/internal/fault"
 )
 
 // InjectionPoint identifies where a fault check occurs.

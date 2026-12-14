@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/fault/network"
+	"github.com/microfaults/atropos-go/internal/fault/network"
 )
 
 const relayDialTimeout = 5 * time.Second

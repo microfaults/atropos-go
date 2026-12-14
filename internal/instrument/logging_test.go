@@ -116,7 +116,7 @@ func TestNewLogger_BridgeScope(t *testing.T) {
 	if len(recs) != 1 {
 		t.Fatalf("bridge records = %d, want 1", len(recs))
 	}
-	if got := recs[0].InstrumentationScope().Name; got != "git.ucsc.edu/microfaults/atropos-go" {
+	if got := recs[0].InstrumentationScope().Name; got != "github.com/microfaults/atropos-go" {
 		t.Fatalf("scope = %q", got)
 	}
 }

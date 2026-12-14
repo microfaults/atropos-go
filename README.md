@@ -41,12 +41,12 @@ Not implemented:
 
 The module targets Go 1.27 (`go 1.27.3` in `go.mod`), and the Dockerfiles under `deploy/` build with `golang:1.27-alpine`.
 
-The module path is `git.ucsc.edu/microfaults/atropos-go`. That is an import path only: the code is hosted at github.com/microfaults/atropos-go, and every consumer imports it under the `git.ucsc.edu` name, so the module must not be renamed. To build against a GitHub checkout, point at it with a `replace` directive or a `go.work` file.
+The module path is `github.com/microfaults/atropos-go`. Require a released version (`go get github.com/microfaults/atropos-go@latest`), or point at a checkout with a `replace` directive or a `go.work` file. Versions up to `v0.1.3` were published under the old path `git.ucsc.edu/microfaults/atropos-go` and cannot be required under the new one.
 
 ```go
 import (
-    "git.ucsc.edu/microfaults/atropos-go"
-    atroposgrpc "git.ucsc.edu/microfaults/atropos-go/grpc"
+    "github.com/microfaults/atropos-go"
+    atroposgrpc "github.com/microfaults/atropos-go/grpc"
 )
 ```
 
@@ -236,7 +236,7 @@ With a `TracerProvider` of your own, the SDK builds no exporter for traces or lo
 
 ### Decision events
 
-Every decision the interceptor applies is one `atropos.decision` log event at INFO, emitted through the OTel Logs API on the global logger provider (scope `git.ucsc.edu/microfaults/atropos-go/decision`, so it does not pass through `Config.Logger`) with the context of the request it applied to. The record therefore carries that request's `trace_id` and `span_id`.
+Every decision the interceptor applies is one `atropos.decision` log event at INFO, emitted through the OTel Logs API on the global logger provider (scope `github.com/microfaults/atropos-go/decision`, so it does not pass through `Config.Logger`) with the context of the request it applied to. The record therefore carries that request's `trace_id` and `span_id`.
 
 `atropos.action` says what was decided: `fault.start`, `fault.join` (a request joined a running background fault) or `cachebox.<action>` with `passthrough`, `replay` or `replay_with_delay`. The other attributes are `atropos.rule.name`, `atropos.reason`, `atropos.fault.id` (the run id; empty for a cache-box action), `atropos.injection_point`, `atropos.experiment.id` and `atropos.phase.id` (from the matched rule's cache-box context, else from the request's experiment baggage), and `atropos.recent.trace_ids`: up to 16 distinct trace ids among the last 256 sampled requests the interceptor evaluated, newest first.
 

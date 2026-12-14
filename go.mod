@@ -1,4 +1,4 @@
-module git.ucsc.edu/microfaults/atropos-go
+module github.com/microfaults/atropos-go
 
 go 1.27.3
 

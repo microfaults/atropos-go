@@ -5,7 +5,7 @@ import (
 	"os"
 	"time"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/fault"
+	"github.com/microfaults/atropos-go/internal/fault"
 )
 
 const (

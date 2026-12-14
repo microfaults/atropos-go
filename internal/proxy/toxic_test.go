@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/fault"
-	"git.ucsc.edu/microfaults/atropos-go/internal/fault/network"
-	"git.ucsc.edu/microfaults/atropos-go/internal/instrument"
+	"github.com/microfaults/atropos-go/internal/fault"
+	"github.com/microfaults/atropos-go/internal/fault/network"
+	"github.com/microfaults/atropos-go/internal/instrument"
 )
 
 func armFor(t *testing.T, table *PolicyTable, p Policy) {

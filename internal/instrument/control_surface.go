@@ -3,8 +3,8 @@ package instrument
 import (
 	"net/http"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/metrics"
-	"git.ucsc.edu/microfaults/atropos-go/internal/wire"
+	"github.com/microfaults/atropos-go/internal/metrics"
+	"github.com/microfaults/atropos-go/internal/wire"
 )
 
 // ControlConfig configures ControlSurface.
