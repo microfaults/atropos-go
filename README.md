@@ -1,5 +1,9 @@
 # atropos-go
 
+<p align="center">
+  <img src="docs/assets/atropos-logo.png" alt="The Atropos logo" width="520">
+</p>
+
 atropos-go is the measurement instrument of the faults-lab system. A Go service embeds it with one call, `atropos.Serve`, and gets three things: fault injection driven by rules, OpenTelemetry traces and logs, and the cache-box, which records a service's outbound HTTP responses and later replays them so that a dependency can be frozen during an experiment phase.
 
 The same core also runs out of process. `atroposd` (`cmd/atroposd`) is a per-pod sidecar for services that cannot embed the Go SDK, or that you want to measure without changing their code. `atropos-agent` (`cmd/atropos-agent`) is a per-node DaemonSet that runs resource faults and `tc netem` network faults on the sidecar's behalf.

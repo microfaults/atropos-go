@@ -125,7 +125,7 @@ modinfo sch_netem sch_prio cls_u32 | grep -c ^filename   # 3
 
 ## Verify netem on a k3s node
 
-Unit tests stub `nsenter`/`tc`; this is the real check, on VM1 after the
+Unit tests stub `nsenter`/`tc`; this is the real check, on the k3s node after the
 agent DaemonSet and a sidecar-instrumented service are up. This recipe has
 not been executed on a cluster: it was checked by reading it against the
 code (the service-beds runbook execution is outstanding).

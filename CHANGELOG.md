@@ -154,7 +154,7 @@ The in-process host (`Serve`) and the atroposd sidecar converge on manteion's ma
 - Missing `internal/fault/inline` import in `faults.go` — pre-existing build breakage on `main`.
 
 ### Removed
-- Loadgen service (moved to [zeus](https://git.ucsc.edu/microfaults/zeus)).
+- Loadgen service (moved to [zeus-go](https://github.com/microfaults/zeus-go)).
 
 ## 2026-03-28 — Prometheus Metrics
 
