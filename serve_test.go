@@ -784,8 +784,8 @@ func TestServe_PreloadCommitThenReplayHit(t *testing.T) {
 // envelope, and the fidelity endpoint is one and the same string.
 func TestServe_OneIdentityEverywhere(t *testing.T) {
 	type captured struct {
-		// mu guards the register fields: the stub answers the status report
-		// 404, so the SDK registers again while the test reads them.
+		// mu guards the register fields: the stub's handler goroutine writes
+		// them and the test goroutine reads them.
 		mu          sync.Mutex
 		registerID  string
 		routes      int
@@ -814,6 +814,12 @@ func TestServe_OneIdentityEverywhere(t *testing.T) {
 			w.WriteHeader(200)
 		case r.URL.Path == "/api/v1/sdk/rules":
 			w.WriteHeader(http.StatusNotModified)
+		case r.URL.Path == "/api/v1/sdk/status" && r.Method == http.MethodPost:
+			// Accept the status report. A 404 here tells the SDK that
+			// manteion forgot the instance; it registers again, and that
+			// register's empty rule set replaces the rule this test pushes
+			// through /admin/rules, so nothing is recorded or ingested.
+			w.WriteHeader(http.StatusNoContent)
 		case r.URL.Path == "/api/v1/cache/ingest":
 			var env struct {
 				Instance string `json:"instance"`
