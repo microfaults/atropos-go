@@ -9,6 +9,7 @@ import (
 
 	"git.ucsc.edu/microfaults/atropos-go/internal/evaluator"
 	"git.ucsc.edu/microfaults/atropos-go/internal/fault/inline"
+	"git.ucsc.edu/microfaults/atropos-go/internal/instrument"
 
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -21,11 +22,11 @@ func TestIntegration_IngressMiddleware_WithFault(t *testing.T) {
 		sdktrace.WithSampler(sdktrace.AlwaysSample()),
 	)
 
-	shutdown, err := initTelemetry(context.Background(), telemetryConfig{tracerProvider: tp})
+	tel, err := instrument.InitTelemetry(context.Background(), instrument.TelemetryConfig{TracerProvider: tp})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer shutdown(context.Background())
+	defer tel.Shutdown(context.Background())
 
 	configure(&integrationEval{
 		decision: &evaluator.Decision{

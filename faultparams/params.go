@@ -13,6 +13,7 @@
 package faultparams
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -82,10 +83,30 @@ func (p InlineHang) Validate() error {
 // resource
 // ---------------------------------------------------------------------------
 
+// Resource mechanisms (design doc §5.14). "burn" (the default) runs the
+// stress implementation — in-process, or placed in the target container's
+// cgroup by the node agent. "quota" lowers the target cgroup's limit
+// instead of consuming the resource; only the node agent can execute it.
+const (
+	MechanismBurn  = "burn"
+	MechanismQuota = "quota"
+)
+
+// ValidateMechanism accepts "", "burn" or "quota".
+func ValidateMechanism(category, m string) error {
+	switch m {
+	case "", MechanismBurn, MechanismQuota:
+		return nil
+	default:
+		return fmt.Errorf("resource %s: unknown mechanism %q (want burn|quota)", category, m)
+	}
+}
+
 // ResourceCPU burns CPU at an incremental target load with a duty-cycle window.
 type ResourceCPU struct {
-	TargetLoad float64 `json:"target_load"`      // required, fraction in (0,1]
-	Window     string  `json:"window,omitempty"` // duty-cycle period; "" = SDK default (100ms)
+	TargetLoad float64 `json:"target_load"`         // required, fraction in (0,1]
+	Window     string  `json:"window,omitempty"`    // duty-cycle period; "" = SDK default (100ms)
+	Mechanism  string  `json:"mechanism,omitempty"` // "" | "burn" | "quota" (node agent only)
 }
 
 func (p ResourceCPU) Validate() error {
@@ -97,7 +118,7 @@ func (p ResourceCPU) Validate() error {
 			return fmt.Errorf("resource cpu: invalid window %q: %w", p.Window, err)
 		}
 	}
-	return nil
+	return ValidateMechanism("cpu", p.Mechanism)
 }
 
 // ResourceMemory allocates (and optionally thrashes) memory toward a target
@@ -107,6 +128,7 @@ type ResourceMemory struct {
 	ChunkSize     int     `json:"chunk_size,omitempty"`     // bytes per chunk; 0 = SDK default (1 MiB)
 	Thrashing     bool    `json:"thrashing,omitempty"`      // page-thrash mode
 	ThrashWorkers int     `json:"thrash_workers,omitempty"` // 0 = SDK default (2)
+	Mechanism     string  `json:"mechanism,omitempty"`      // "" | "burn" | "quota" (node agent only)
 }
 
 func (p ResourceMemory) Validate() error {
@@ -119,7 +141,7 @@ func (p ResourceMemory) Validate() error {
 	if p.ThrashWorkers < 0 {
 		return errors.New("resource memory: thrash_workers must be >= 0")
 	}
-	return nil
+	return ValidateMechanism("memory", p.Mechanism)
 }
 
 // ResourceDisk fills disk at a sustained write rate up to a usage cap.
@@ -145,6 +167,7 @@ type ResourceIO struct {
 	Workers   int    `json:"workers,omitempty"`    // 0 = SDK default (4)
 	Path      string `json:"path,omitempty"`       // scratch dir; "" = os.TempDir()
 	Mode      string `json:"mode,omitempty"`       // "read" (default) | "write" | "read_write"
+	Mechanism string `json:"mechanism,omitempty"`  // "" | "burn" | "quota" (node agent only)
 }
 
 func (p ResourceIO) Validate() error {
@@ -153,20 +176,52 @@ func (p ResourceIO) Validate() error {
 	}
 	switch p.Mode {
 	case "", "read", "write", "read_write":
-		return nil
 	default:
 		return fmt.Errorf("resource io: unknown mode %q (want read|write|read_write)", p.Mode)
 	}
+	return ValidateMechanism("io", p.Mechanism)
 }
 
 // ---------------------------------------------------------------------------
 // network (toxics — run inside the TCP proxy; the envelope lives outside)
 // ---------------------------------------------------------------------------
 
-// NetworkLatency delays piped bytes by delay + rand(jitter).
+// MechanismNetem moves a network fault from the proxy toxic to tc netem in
+// the target pod's network namespace; only the node agent (through the
+// atroposd sidecar) can execute it.
+const MechanismNetem = "netem"
+
+// ValidateNetworkMechanism accepts "" or "netem".
+func ValidateNetworkMechanism(faultType, m string) error {
+	switch m {
+	case "", MechanismNetem:
+		return nil
+	default:
+		return fmt.Errorf("network %s: unknown mechanism %q (want netem)", faultType, m)
+	}
+}
+
+// NetworkMechanism reports the mechanism a network fault's raw params ask
+// for: always "netem" for packet_loss, otherwise the params' mechanism field
+// ("" when absent or unparseable). It reads, it does not validate.
+func NetworkMechanism(faultType string, raw json.RawMessage) string {
+	if faultType == "packet_loss" {
+		return MechanismNetem
+	}
+	var p struct {
+		Mechanism string `json:"mechanism"`
+	}
+	_ = json.Unmarshal(raw, &p)
+	return p.Mechanism
+}
+
+// NetworkLatency delays piped bytes by delay + rand(jitter). The proxy toxic
+// applies the delay by default; with mechanism "netem" it is applied by tc
+// netem in the pod's network namespace instead (node agent, sidecar only).
 type NetworkLatency struct {
-	Delay  string `json:"delay"`            // required, e.g. "100ms"
-	Jitter string `json:"jitter,omitempty"` // optional uniform jitter
+	Delay     string `json:"delay"`               // required, e.g. "100ms"
+	Jitter    string `json:"jitter,omitempty"`    // optional uniform jitter
+	Mechanism string `json:"mechanism,omitempty"` // "" | "netem" (node agent only)
 }
 
 func (p NetworkLatency) Validate() error {
@@ -178,7 +233,25 @@ func (p NetworkLatency) Validate() error {
 			return fmt.Errorf("network latency: invalid jitter %q: %w", p.Jitter, err)
 		}
 	}
-	return nil
+	return ValidateNetworkMechanism("latency", p.Mechanism)
+}
+
+// NetworkPacketLoss drops a percentage of packets toward the target with tc
+// netem (node agent, sidecar only).
+type NetworkPacketLoss struct {
+	Loss        float64 `json:"loss"`                  // required, percent in (0,100]
+	Correlation float64 `json:"correlation,omitempty"` // percent in [0,100]
+	Mechanism   string  `json:"mechanism,omitempty"`   // "" | "netem"
+}
+
+func (p NetworkPacketLoss) Validate() error {
+	if p.Loss <= 0 || p.Loss > 100 {
+		return fmt.Errorf("network packet_loss: loss %v outside (0,100]", p.Loss)
+	}
+	if p.Correlation < 0 || p.Correlation > 100 {
+		return fmt.Errorf("network packet_loss: correlation %v outside [0,100]", p.Correlation)
+	}
+	return ValidateNetworkMechanism("packet_loss", p.Mechanism)
 }
 
 // NetworkRetransmitDelay simulates TCP retransmission stalls: a fraction of

@@ -1,0 +1,134 @@
+# Runs on Blacksmith runners (the blacksmith.sh GitHub App is installed on the
+# microfaults organization). Actions are pinned by commit; Dependabot moves them.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "These files need gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+      - run: go vet ./...
+      - run: go build ./...
+      - run: go test -count=1 ./...
+
+  race:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go test -race -count=1 ./...
+
+  openapi:
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install swag and PyYAML
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3-yaml
+          go install github.com/swaggo/swag/v2/cmd/swag@v2.0.0-rc6
+      # The Makefile defaults GOCACHE to ./.gocache; keep the cache setup-go restored.
+      - run: make openapi-check GOCACHE="$(go env GOCACHE)"
+
+  # Compiles manteion-go against this tree, so a change that breaks the
+  # control plane's build shows up here and not at its next re-pin. Build and
+  # vet only: manteion's tests are pinned to an atropos commit of their own.
+  downstream:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: atropos-go
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: microfaults/manteion-go
+          # Repository variable MANTEION_REF overrides the branch.
+          ref: ${{ vars.MANTEION_REF || 'feat/atropos-daemon' }}
+          path: manteion-go
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: atropos-go/go.mod
+          cache-dependency-path: |
+            atropos-go/go.sum
+            manteion-go/go.sum
+      - name: Build and vet manteion-go against this tree
+        working-directory: manteion-go
+        run: |
+          go build ./...
+          go vet ./...
+
+  # Builds the three deploy images without pushing them. Layers persist on a
+  # Blacksmith sticky disk per cache-key. Skipped for pull requests from forks,
+  # which should not write to that cache.
+  images:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: atroposd
+            file: deploy/sidecar/Dockerfile
+            context: .
+          - name: atropos-init
+            file: deploy/sidecar/Dockerfile.init
+            context: deploy/sidecar
+          - name: atropos-agent
+            file: deploy/agent/Dockerfile
+            context: .
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d # v2.4.0
+        with:
+          cache-key: ${{ matrix.file }}
+      - uses: useblacksmith/build-push-action@9b0579bbec7a6cad2f171596c57e7ac1e7658850 # v2.3.0
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          platforms: linux/amd64
+          push: false
+          tags: ${{ matrix.name }}:ci

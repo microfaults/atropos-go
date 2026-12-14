@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,7 +17,13 @@ import (
 
 	"git.ucsc.edu/microfaults/atropos-go/internal/cachebox"
 	"git.ucsc.edu/microfaults/atropos-go/internal/evaluator"
+	"git.ucsc.edu/microfaults/atropos-go/internal/fault/inline"
 	"git.ucsc.edu/microfaults/atropos-go/internal/trace"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/baggage"
+	"go.opentelemetry.io/otel/propagation"
+	oteltrace "go.opentelemetry.io/otel/trace"
 )
 
 // failRoundTripper fails the test immediately if RoundTrip is ever invoked.
@@ -428,6 +436,71 @@ func TestHandleCacheBox_ReplayDelaySleepsAtLeastObservedLatency(t *testing.T) {
 	}
 }
 
+// TestHandleCacheBox_ReplayDelayHonoursScopedSource pins that the
+// replay_with_delay path samples through the matched rule's CacheBoxContext:
+// a delay source scoped to another (experiment_id, phase_id) leaves this
+// rule's replays at the recorded latency, while one scoped to the rule's own
+// pair applies the fitted distribution.
+func TestHandleCacheBox_ReplayDelayHonoursScopedSource(t *testing.T) {
+	const observed = time.Millisecond
+
+	cb := cachebox.New(cachebox.Config{KeyStrategy: cachebox.KeyStrategyExactWithHost})
+	t.Cleanup(func() { cb.Stop() })
+
+	req, _ := http.NewRequest(http.MethodGet, "http://cache-hit.test/slow", nil)
+	key := cb.DeriveKey(req, nil)
+	cb.InstallReplaySet(cachebox.PhaseKey("exp-1", "phase-1"), map[string]*cachebox.Entry{
+		key: {
+			Key:             key,
+			StatusCode:      200,
+			Header:          http.Header{},
+			Body:            []byte("slow"),
+			ObservedLatency: observed,
+			RecordedAt:      time.Now(),
+		},
+	})
+
+	i := New(
+		evaluator.NewStaticEvaluator(cacheBoxRuleWithPhase("cache-hit.test", evaluator.CacheBoxReplayDelay, "exp-1", "phase-1")),
+		trace.Noop(),
+		WithCacheBox(cb),
+	)
+	client := &http.Client{Transport: i.EgressTransport(failRoundTripper{t: t})}
+
+	// replayDelayUs serves one replay_with_delay request and returns the delay
+	// the dispatcher reports having slept (X-Atropos-Cache-Latency-Us).
+	replayDelayUs := func() int64 {
+		t.Helper()
+		resp, err := client.Get("http://cache-hit.test/slow")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		if string(body) != "slow" || resp.Header.Get(HeaderCacheMode) != "replay_with_delay" {
+			t.Fatalf("not a replay_with_delay hit: body=%q headers=%v", body, resp.Header)
+		}
+		us, err := strconv.ParseInt(resp.Header.Get(HeaderCacheLatencyUs), 10, 64)
+		if err != nil {
+			t.Fatalf("latency header: %v", err)
+		}
+		return us
+	}
+
+	// mu is ln(microseconds): a ~30ms median, far from the 1ms recorded latency.
+	fitted := cachebox.NewDistributionDelaySource(math.Log(30000), 0.2, 1)
+
+	cb.SetScopedDelaySource(fitted, cachebox.PhasePair{ExperimentID: "exp-1", PhaseID: "phase-2"})
+	if got := replayDelayUs(); got != observed.Microseconds() {
+		t.Fatalf("a source scoped to another phase must leave the recorded latency: slept %dus, want %dus", got, observed.Microseconds())
+	}
+
+	cb.SetScopedDelaySource(fitted, cachebox.PhasePair{ExperimentID: "exp-1", PhaseID: "phase-1"})
+	if got := replayDelayUs(); got < 5*observed.Microseconds() {
+		t.Fatalf("a source scoped to the rule's own pair must apply the fitted distribution: slept %dus, recorded %dus", got, observed.Microseconds())
+	}
+}
+
 func TestHandleCacheBox_QueryParamVariance(t *testing.T) {
 	var hits atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -709,5 +782,230 @@ func TestHandleCacheBox_ReplayMissReasonDistinguishesNotCommitted(t *testing.T) 
 	}
 	if afterKeyAbsent.MissNotCommitted != after2.MissNotCommitted {
 		t.Fatalf("MissNotCommitted must not increment once the right phase is installed: got %d, want %d", afterKeyAbsent.MissNotCommitted, after2.MissNotCommitted)
+	}
+}
+
+func TestHandleCacheBox_EmitsDecisionEventWithExperiment(t *testing.T) {
+	rec := installDecisionRecorder(t)
+	i, _ := newTestInterceptor(t, cacheBoxRuleWithPhase("dep", evaluator.CacheBoxPassthrough, "exp-1", "ph-1"))
+	base := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+	})
+	resp, err := i.EgressTransport(base).RoundTrip(httptest.NewRequest("GET", "http://dep/x", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	recs := decisionRecords(rec)
+	if len(recs) != 1 {
+		t.Fatalf("records = %d", len(recs))
+	}
+	a := recs[0].Attributes
+	if attrString(a, "atropos.action") != "cachebox.passthrough" || attrString(a, trace.AttrExperimentID) != "exp-1" || attrString(a, trace.AttrPhaseID) != "ph-1" || attrString(a, trace.AttrInjectionPoint) != "egress" {
+		t.Fatalf("attributes = %v", a)
+	}
+}
+
+// A cache-box decision without a CacheBoxContext names no experiment or phase
+// (and no fault id: a cache-box action starts no fault run). Its record
+// carries the egress request's span, not the atropos.cachebox.check span the
+// dispatcher starts under it -- also when the action fails closed.
+func TestHandleCacheBox_DecisionEventWithoutContextCarriesTheRequestSpan(t *testing.T) {
+	exp := installRecordingProvider(t)
+	rec := installDecisionRecorder(t)
+	rule := cacheBoxRule("dep", evaluator.CacheBoxReplay)
+	rule.Decision.Name = rule.Name // what rule decoding does
+	cb := cachebox.New(cachebox.Config{
+		Store:       cachebox.NewRecordBuffer(cachebox.RecordBufferConfig{MaxEntries: 100}),
+		KeyStrategy: cachebox.KeyStrategyExactWithHost,
+	})
+	t.Cleanup(func() { cb.Stop() })
+	i := New(evaluator.NewStaticEvaluator(rule), trace.NewOTelTracer(), WithCacheBox(cb))
+
+	ctx, call := otel.Tracer("test").Start(context.Background(), "egress-call")
+	resp, err := i.EgressTransport(failRoundTripper{t}).RoundTrip(httptest.NewRequest("GET", "http://dep/x", nil).WithContext(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	call.End()
+
+	recs := decisionRecords(rec)
+	if len(recs) != 1 {
+		t.Fatalf("records = %d, want 1", len(recs))
+	}
+	a := recs[0].Attributes
+	if attrString(a, "atropos.action") != "cachebox.replay" || attrString(a, trace.AttrRuleName) != "test-replay" || attrString(a, trace.AttrReason) != "test cache-box rule" || attrString(a, trace.AttrInjectionPoint) != "egress" {
+		t.Fatalf("attributes = %v", a)
+	}
+	for _, k := range []string{trace.AttrExperimentID, trace.AttrPhaseID, trace.AttrFaultID} {
+		if v := attrString(a, k); v != "" {
+			t.Fatalf("%s = %q, want empty", k, v)
+		}
+	}
+	got := oteltrace.SpanContextFromContext(recs[0].Context)
+	check := findSpan(t, exp.GetSpans(), trace.SpanCacheBoxCheck)
+	if got.SpanID() != call.SpanContext().SpanID() || got.SpanID() == check.SpanContext.SpanID() {
+		t.Fatalf("record span = %s, want the egress call's %s (the cache-box span is %s)", got.SpanID(), call.SpanContext().SpanID(), check.SpanContext.SpanID())
+	}
+}
+
+// installStandardPropagator registers the propagator initTelemetry
+// registers: W3C trace context and W3C baggage, nothing filtered.
+func installStandardPropagator(t *testing.T) {
+	t.Helper()
+	prev := otel.GetTextMapPropagator()
+	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}))
+	t.Cleanup(func() { otel.SetTextMapPropagator(prev) })
+}
+
+// headerRecorder is a base transport that records the headers it was sent.
+func headerRecorder(seen *http.Header) roundTripperFunc {
+	return func(r *http.Request) (*http.Response, error) {
+		*seen = r.Header.Clone()
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+	}
+}
+
+// parseBaggage parses a baggage header, failing the test on a malformed one.
+func parseBaggage(t *testing.T, h string) baggage.Baggage {
+	t.Helper()
+	b, err := baggage.Parse(h)
+	if err != nil {
+		t.Fatalf("baggage header %q: %v", h, err)
+	}
+	return b
+}
+
+// Once a cache-box decision with an experiment applies, the upstream call
+// carries atropos.experiment_id and atropos.phase_id, and traceparent names
+// the same span the request's context does. The caller's request is never
+// mutated (RoundTripper contract).
+func TestEgressTransport_InjectsExperimentBaggage(t *testing.T) {
+	installStandardPropagator(t)
+	i, _ := newTestInterceptor(t, cacheBoxRuleWithPhase("dep", evaluator.CacheBoxPassthrough, "exp-1", "ph-1"))
+	var seen http.Header
+	ctx := spanIn(3, 4)
+	req := httptest.NewRequest("GET", "http://dep/x", nil).WithContext(ctx)
+	resp, err := i.EgressTransport(headerRecorder(&seen)).RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	b := parseBaggage(t, seen.Get("baggage"))
+	if b.Member(trace.BaggageExperimentID).Value() != "exp-1" || b.Member(trace.BaggagePhaseID).Value() != "ph-1" {
+		t.Fatalf("upstream baggage = %q", seen.Get("baggage"))
+	}
+	sc := oteltrace.SpanContextFromContext(ctx)
+	if want := "00-" + sc.TraceID().String() + "-" + sc.SpanID().String() + "-01"; seen.Get("traceparent") != want {
+		t.Fatalf("upstream traceparent = %q, want %q", seen.Get("traceparent"), want)
+	}
+	if len(req.Header) != 0 {
+		t.Fatalf("the caller's request was mutated: %v", req.Header)
+	}
+}
+
+// Ruling 6 / Review Focus 3, at the transport: a foreign member already in
+// the request's baggage reaches the upstream unchanged, properties included,
+// alongside the two atropos members.
+func TestEgressTransport_ForeignBaggagePreserved(t *testing.T) {
+	installStandardPropagator(t)
+	i, _ := newTestInterceptor(t, cacheBoxRuleWithPhase("dep", evaluator.CacheBoxPassthrough, "exp-1", "ph-1"))
+	var seen http.Header
+	in := parseBaggage(t, "tenant=acme;region=eu")
+	req := httptest.NewRequest("GET", "http://dep/x", nil).WithContext(baggage.ContextWithBaggage(context.Background(), in))
+	resp, err := i.EgressTransport(headerRecorder(&seen)).RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	b := parseBaggage(t, seen.Get("baggage"))
+	if b.Member("tenant").String() != "tenant=acme;region=eu" || b.Member(trace.BaggageExperimentID).Value() != "exp-1" || b.Member(trace.BaggagePhaseID).Value() != "ph-1" || b.Len() != 3 {
+		t.Fatalf("upstream baggage = %q", seen.Get("baggage"))
+	}
+}
+
+// A baggage header the application set on the request itself, with no
+// baggage in the request's context (otelhttp's inject then leaves the header
+// alone), survives the experiment re-injection: its members are merged into
+// the baggage the two atropos members are added to.
+func TestEgressTransport_HeaderOnlyBaggagePreserved(t *testing.T) {
+	installStandardPropagator(t)
+	i, _ := newTestInterceptor(t, cacheBoxRuleWithPhase("dep", evaluator.CacheBoxPassthrough, "exp-1", "ph-1"))
+	var seen http.Header
+	req := httptest.NewRequest("GET", "http://dep/x", nil).WithContext(spanIn(3, 4))
+	req.Header.Set("baggage", "tenant=acme")
+	resp, err := i.EgressTransport(headerRecorder(&seen)).RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	b := parseBaggage(t, seen.Get("baggage"))
+	if b.Member("tenant").Value() != "acme" || b.Member(trace.BaggageExperimentID).Value() != "exp-1" || b.Member(trace.BaggagePhaseID).Value() != "ph-1" || b.Len() != 3 {
+		t.Fatalf("upstream baggage = %q, want tenant=acme plus both atropos members", seen.Get("baggage"))
+	}
+	if got := req.Header.Get("baggage"); got != "tenant=acme" {
+		t.Fatalf("the caller's request was mutated: baggage = %q", got)
+	}
+}
+
+// Nothing is injected when no cache-box decision with an experiment applies:
+// a cache-box rule without a context, and an egress call no rule matches,
+// leave the request's headers as the caller built them.
+func TestEgressTransport_NoExperimentNoInjection(t *testing.T) {
+	installStandardPropagator(t)
+	for name, rule := range map[string]evaluator.StaticRule{
+		"no context":  cacheBoxRule("dep", evaluator.CacheBoxPassthrough),
+		"no decision": cacheBoxRuleWithPhase("other", evaluator.CacheBoxPassthrough, "exp-1", "ph-1"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			i, _ := newTestInterceptor(t, rule)
+			var seen http.Header
+			resp, err := i.EgressTransport(headerRecorder(&seen)).RoundTrip(httptest.NewRequest("GET", "http://dep/x", nil).WithContext(spanIn(3, 4)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if seen.Get("baggage") != "" || seen.Get("traceparent") != "" {
+				t.Fatalf("upstream headers = %v, want nothing injected", seen)
+			}
+		})
+	}
+}
+
+// A decision without a CacheBoxContext attributes its event to the
+// experiment the request's baggage names (set by the service upstream).
+func TestEgressTransport_FaultDecisionEventFallsBackToBaggage(t *testing.T) {
+	rec := installDecisionRecorder(t)
+	i := New(&mockEvaluator{decision: &evaluator.Decision{Name: "lat", Fault: &inline.Latency{Delay: time.Millisecond}, Mode: evaluator.Inline, Reason: "compiled"}}, trace.Noop())
+	base := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: http.NoBody}, nil
+	})
+	req := httptest.NewRequest("GET", "http://dep/x", nil).WithContext(trace.WithExperimentBaggage(context.Background(), "exp-7", "ph-3"))
+	if _, err := i.EgressTransport(base).RoundTrip(req); err != nil {
+		t.Fatal(err)
+	}
+	recs := decisionRecords(rec)
+	if len(recs) != 1 || attrString(recs[0].Attributes, trace.AttrExperimentID) != "exp-7" || attrString(recs[0].Attributes, trace.AttrPhaseID) != "ph-3" {
+		t.Fatalf("records = %+v", recs)
+	}
+}
+
+// The decision's own CacheBoxContext wins over the request's baggage.
+func TestHandleCacheBox_DecisionContextWinsOverBaggage(t *testing.T) {
+	rec := installDecisionRecorder(t)
+	i, _ := newTestInterceptor(t, cacheBoxRuleWithPhase("dep", evaluator.CacheBoxPassthrough, "exp-1", "ph-1"))
+	base := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+	})
+	req := httptest.NewRequest("GET", "http://dep/x", nil).WithContext(trace.WithExperimentBaggage(context.Background(), "exp-up", "ph-up"))
+	resp, err := i.EgressTransport(base).RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	recs := decisionRecords(rec)
+	if len(recs) != 1 || attrString(recs[0].Attributes, trace.AttrExperimentID) != "exp-1" || attrString(recs[0].Attributes, trace.AttrPhaseID) != "ph-1" {
+		t.Fatalf("records = %+v", recs)
 	}
 }

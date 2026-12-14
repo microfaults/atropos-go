@@ -9,16 +9,45 @@ const (
 	AttrFaultDurationMs     = "atropos.fault.duration_ms"
 	AttrFaultActualDuration = "atropos.fault.actual_duration"
 	AttrFaultDetail         = "atropos.fault.detail"
+	// AttrFaultID is the fault run's id: on the fault span, and on the span
+	// of every request that started or joined the run.
+	AttrFaultID = "atropos.fault.id"
+	// AttrFaultJoined counts the requests that joined a running background
+	// fault instead of starting another (on the run's fault span). Every
+	// call not marked as an arm (interceptor.ArmedContext) counts, with or
+	// without a span context; an eager re-arm (Core.Arm marks its calls that
+	// way) that meets the running fault does not.
+	AttrFaultJoined = "atropos.fault.joined"
+
+	// Span link attributes. AttrLinkKind says what a link points at; its
+	// values are the LinkKind* names.
+	AttrLinkKind = "atropos.link.kind"
+
+	// Decision events: the log record EmitDecision emits for every applied
+	// decision (a log event, not a span event), and its attributes besides
+	// AttrFaultID (the fault run's id; empty for a cache-box action).
+	EventDecision      = "atropos.decision"
+	AttrRuleName       = "atropos.rule.name"
+	AttrReason         = "atropos.reason"
+	AttrInjectionPoint = "atropos.injection_point"
+	AttrExperimentID   = "atropos.experiment.id"
+	AttrPhaseID        = "atropos.phase.id"
+	AttrRecentTraceIDs = "atropos.recent.trace_ids"
+	AttrAction         = "atropos.action" // what was decided: an Action* value
+
+	// Resource attributes (stamped by internal/instrument's InitTelemetry).
+	AttrHost = "atropos.host" // the instrument host: "in-process" or "sidecar"
 
 	// Hook span attributes.
 	AttrHookName = "atropos.hook.name"
 
 	// HTTP label attributes (set by middleware).
-	AttrHTTPMethod    = "atropos.http.method"
-	AttrHTTPPath      = "atropos.http.path"
-	AttrHTTPQuery     = "atropos.http.query"
-	AttrHTTPHost      = "atropos.http.host"
-	AttrHTTPUserAgent = "atropos.http.user_agent"
+	AttrHTTPMethod     = "atropos.http.method"
+	AttrHTTPPath       = "atropos.http.path"
+	AttrHTTPQuery      = "atropos.http.query"
+	AttrHTTPHost       = "atropos.http.host"
+	AttrHTTPUserAgent  = "atropos.http.user_agent"
+	AttrHTTPStatusCode = "atropos.http.status_code" // Transient point only: the completed response's status
 
 	// gRPC label attributes (set by gRPC interceptors).
 	AttrGRPCMethod    = "atropos.grpc.method"
@@ -58,6 +87,16 @@ const (
 	SpanFaultInject   = "atropos.fault.inject"
 	SpanCacheBoxCheck = "atropos.cachebox.check"
 	SpanHookPrefix    = "atropos.hook."
+
+	// Link kinds (values of AttrLinkKind).
+	LinkKindTrigger = "trigger" // fault span -> the request that started the run
+	LinkKindRecent  = "recent"  // fault span -> a request the interceptor saw before the run started
+	LinkKindFault   = "fault"   // request span -> the fault span of the run it joined
+
+	// Decision actions (values of AttrAction).
+	ActionFaultStart     = "fault.start" // a fault run started
+	ActionFaultJoin      = "fault.join"  // a request joined a running background fault
+	ActionCacheBoxPrefix = "cachebox."   // + the cache-box action: passthrough, replay, replay_with_delay
 
 	// Event names.
 	EventFaultInjected = "atropos.fault.injected"

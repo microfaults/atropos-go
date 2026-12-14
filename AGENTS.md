@@ -1,137 +1,70 @@
-## Project Intention
-You are an agent that's helping me build a system for tracking, synthetically injecting faults and managing their blast radius in a distributed system. Specifically, a lot of the ideas overlap with Gremlin Choas Engineering tools but there are key differences here.
+# atropos-go
 
-## Request Payload Evaluator
-A part of the project deals with parsing a payload tree (JSON) in a possible HTTP POST request body and evaluating it against a graph built from rules defined by the developer. This rule engine also tells what fault should be injected if it should be (evaluation succeeds against the graph).
+Go SDK that each service embeds with `atropos.Serve` for fault injection, OpenTelemetry and the cache-box (record egress responses, replay them fail-closed when the service is frozen). The same core runs out of process as the `atroposd` sidecar (`cmd/atroposd`), with the `atropos-agent` node DaemonSet (`cmd/atropos-agent`) doing resource and netem faults. Every instance pulls its desired state from manteion.
 
-## Fault Injector
-We want multiple types of faults so let's define a taxonomy:
-1. Injection point:
-1.1. Inbound - when the request hits the service
-1.2. Outbound - when the service makes a request to another service to complete the parent request
-1.3. Transient - when the original request has completed (so leaving some side effects)
-1.4. Custom - annotated code blocks by the developer
-2. Fault type:
-2.1. Resources:
-2.1.1. CPU
-2.1.2. Memory
-2.1.3. Disk
-2.1.4. I/O
-2.1.5. GPU
-2.2. Network:
-2.2.1. Latency
-2.2.2. Packet drops
-3. Duration
+## Workspace
 
-## OpenTelemetry integration
-We want to define a nice, easy to use interface for the developer such that when faults are triggered, they are properly instrumented with OpenTelemetry and their effects can be observed.
+<!-- Shared by the AGENTS.md of all five faults-lab repos; keep the copies in sync. Last verified 2026-11-18. -->
+Five sibling git repos are checked out side by side in one workspace folder, written `faults-lab/` below (the folder itself is not a repo):
 
-## Observability
-We want to eventually allow this system to be observed on Grafana alongside the service the SDK is embedded in. This means we need to define a clear interface for exporting metrics, traces and logs to a backend (e.g. Prometheus + Loki + Tempo). The client need not be aware of these details. It should be configurable via environment variables or a config file.
+- `atropos-go`: Go SDK embedded in each service (faults, cache-box record/replay, OTel), plus the `atroposd` sidecar and the `atropos-agent` node agent.
+- `manteion-go`: control plane in Go with Postgres. Holds rules and experiments and runs experiment phases.
+- `zeus-go`: load generator. Runs k6 workflows and vegeta attacks when manteion asks.
+- `service-beds`: the measured system, a Go port of Google's Online Boutique with atropos embedded.
+- `manteion-ui`: React operator console for manteion.
 
-## Request correlation
-Another important tool that is in not Gremlin is the ability to correlate requests. This means that when a fault is triggered, it should be possible to see the few requests that led to up to the fault or sort of caused it to trigger. There might be multiple causes or rather a failure cannot be traced to a single request.
+zeus sends load to the bed. Each bed service embeds atropos, and every atropos instance long-polls manteion for its desired state; manteion never pushes rules. manteion calls zeus to start and stop load, and dials instance addresses only to read status and cache-box fidelity. The UI calls manteion's API (and, today, Prometheus directly).
 
-## Admin Endpoints
+Default checkouts lag by months. Before reading code, run `git worktree list` and `git branch -a --sort=-committerdate` and work in the newest tree. On 2026-11-16 those were: atropos-go `feat/atroposd` in `atropos-go/.claude/worktrees/elated-shannon-771fa0`; manteion-go and service-beds `feat/atropos-daemon` in `worktrees/manteion-atropos-daemon` and `worktrees/service-beds-atropos-daemon`; zeus-go `develop` in its main checkout; manteion-ui `mock-mode` in `manteion-ui/.claude/worktrees/mock-mode`. None of them was merged yet.
 
-`atropos.Serve` mounts the runtime-control endpoints on the handler it
-returns, at the exact paths below, OUTSIDE the fault/OTel middleware. There
-are no public handler factories to mount by hand.
+The lab is a single-node k3s on a home-LAN box at `10.0.0.250`. Since 2026-11-18 the lab runs there in namespace `faults-lab`: manteion with Postgres, zeus, the lean Go bed (service-beds overlay `demo`), Prometheus and an OTel collector agent, deployed only with service-beds' `scripts/lab-up.sh`. zeus runs in the cluster, not on the owner's Mac; Tempo, Loki and Grafana are not deployed. ssh works as a normal user (`<user>@10.0.0.250`, key auth) with no sudo, and kubectl works for that user. The box also runs the owner's unrelated services; leave everything outside `faults-lab` alone. The UCSC VMs (vm1, vm2, `2262-cse115b-0*.be.ucsc.edu`) are retired, so docs, manifests and scripts that name them describe history. The box is unreachable off that LAN: run `nc -z -G 5 10.0.0.250 22` before any deploy step, and check on the host what is actually deployed.
 
-### /admin/fault
+The cross-repo knowledge base is `faults-lab/docs` (not under git). `research/` is still valid background. `ONBOARDING-TLDR.md`, `STATUS-2026-08-19.md`, `design/DESIGN-CALLS-cachebox-2026-07-30.md` and the generated `api/` pages predate the pull-based desired-state protocol and the new host; read them as history.
 
-Runtime fault injection control against the admin fault slot (a second
-evaluator composed after the host rule evaluator — armed admin faults never
-shadow manteion rules).
+Remotes: `github` (github.com/microfaults, public) is the primary remote; `origin` (git.ucsc.edu) is legacy.
 
-| Method | Path           | Body             | Response |
-|--------|----------------|------------------|----------|
-| GET    | `/admin/fault` | —                | 200 `{"active": bool, "faults": [...]}` JSON |
-| POST   | `/admin/fault` | `FaultRequest` JSON (see below) | 201 `{"active": true, "faults": [...]}` JSON |
-| DELETE | `/admin/fault` | —                | 200 `{"active": false}` JSON |
-| DELETE | `/admin/fault/{id}` | —           | 200 `{"active": false}` JSON (clears one slot) |
+## Commands
 
-POST body is the platform's unified `FaultRequest` shape (the same struct
-compiled rules embed): first-class envelope fields plus a `params` object
-whose schema per `(category, fault_type)` is defined by the exported
-`faultparams` package:
+These mirror `.github/workflows/ci.yml` and the `Makefile`.
 
-```json
-{
-  "id": "optional-slot-id",
-  "category": "inline|network|resource",
-  "fault_type": "latency",
-  "duration_ms": 5000,
-  "ramp_up_ms": 0,
-  "ramp_down_ms": 0,
-  "network": {"target": "redis", "direction": "upstream", "scope": 1.0},
-  "params": {"delay": "500ms", "jitter": "50ms"}
-}
+```bash
+gofmt -l .                      # CI fails if this prints anything
+go vet ./...
+go build ./...                  # also: make build
+go test -count=1 ./...          # also: make test
+go test -race -count=1 ./...    # CI's race job
 ```
 
-`network` is required for (and exclusive to) the `network` category.
-Common `params` examples: inline latency `{"delay","jitter"}`; inline error
-`{"status_code","message"}` (defaults 500 / `"injected fault"`); inline hang
-`{"duration"}`; resource cpu `{"target_load","window"}`. See
-`faultparams/params.go` for the full catalogue.
+- CI is GitHub Actions on Blacksmith runners (`.github/workflows/ci.yml`), on pull requests and on pushes to `main` and `develop`; `.gitlab-ci.yml` is the legacy pipeline of the old `origin` remote. Its jobs are `verify`, `race`, `openapi`, `downstream` and `images` (builds of the sidecar, init and agent Dockerfiles that push nothing, skipped for pull requests from forks).
+- The module targets Go 1.27 (`go 1.27.3` in `go.mod`); CI installs the version `go.mod` names and the Dockerfiles use `golang:1.27` images. A consumer that re-pins this tree needs Go 1.27.3 or newer.
+- OpenAPI: `make openapi` regenerates `docs/swagger.{yaml,json}`; `make openapi-check` regenerates and fails on a diff against the index. It needs `swag` v2.0.0-rc6 built with Go 1.27 (`go install github.com/swaggo/swag/v2/cmd/swag@v2.0.0-rc6`) and python3 with PyYAML. A swag binary built with an older Go cannot parse the Go 1.27 standard library.
+- The CI job `downstream` checks out manteion-go `feat/atropos-daemon` (repository variable `MANTEION_REF` overrides the branch) and runs `go build` and `go vet` against this tree. It does not run manteion's tests: those are pinned to an atropos commit of manteion's own choosing (`ATROPOS_REF` in manteion's workflow), and `internal/faultcatalog` fails against this tree until manteion's catalog covers `network/packet_loss`.
 
-### /admin/cachebox
+## Where the code misleads
 
-Runtime cache-box control.
+- The module path `git.ucsc.edu/microfaults/atropos-go` is only an import path. The code lives on GitHub now; do not rename the module, every consumer imports it under that name.
+- A change here reaches nothing until each consumer re-pins it. manteion builds locally against `worktrees/atropos-pin` (through its untracked `go.work`) and in Docker against `worktrees/atropos-go`, a symlink to `worktrees/atropos-beds-pin`; its CI checks out the atropos commit named by `ATROPOS_REF` in its workflow (`df0886e`, the `atropos-pin` commit). The bed services build from their own vendored copy, which on 2026-11-16 matched `atropos-pin`, while the sidecar and agent images came from `atropos-beds-pin`. Three different atropos versions are in play at once.
+- `types.go` aliases `internal/wire`, and manteion imports those types and `faultparams` directly. A wire change breaks manteion's build; a `faultparams` change changes which faults manteion's catalog accepts, depending on which pin manteion was built from.
+- `network/packet_loss` and `latency` with `mechanism: netem` only run on an `atroposd` sidecar whose node agent advertises `netem`. manteion's capability filter drops the `netem` capability and filters by category only, so it sends these rules to every network-capable instance. The older vendored SDK in the beds fails to decode them; newer in-process hosts report them as unsupported.
+- Reporting a rule as `unsupported` or under `errors` fails nothing. manteion's convergence barrier only checks the observed generation (and replay-set state on frozen services), so a phase whose fault no instance can run still converges and is recorded as a fault phase.
+- `/admin/rules` and `/admin/fault` are short-lived overrides while an instance is connected. The next desired-state `200` replaces pushed rules (at most one 30 s long-poll hold later), and the fault watchdog drops an unconfirmed admin slot after about 90 s with default settings. A manual test against a connected instance therefore seems not to stick. manteion never calls these write endpoints; its client is read-only.
+- A `409 phase_not_recording` answer to a cache-ingest batch is terminal: the SDK drops the batch without retrying. Records flushed after a recording phase stops running (for example when an operator pauses it) are lost.
+- The SDK reads at most 1 MiB of a desired-state body (`io.LimitReader(resp.Body, 1<<20)` in `internal/instrument/manteion_client.go`). manteion has no matching cap, so an oversized rule set would fail to decode on every poll.
+- `Config.Version` wins over `MANTEION_SERVICE_VERSION`. The bed services hard-code `Version: "0.1.0"`, so the env var their manifests set is ignored.
+- The protocol contract `docs/plans/2026-10-30-desired-state-protocol.md` is wrong in two places: §4 says the kill switch writes a killed flag (manteion has none; it disables the service's rules and cancels its fault configs), and §5 says the bed vendors the SDK and upgrades together with it (not true today, see above).
+- The README's "Current State" table says "shipped on `main`"; it describes this unmerged `feat/atroposd` branch.
+- Metric names (`atropos_cachebox_hits_total`, `atropos_cachebox_misses_total`, `http_server_*`, ...) are what the Grafana dashboards in `service-beds/observability/` query. Renaming one breaks a dashboard silently.
+- Everything in `docs/plans/` except the protocol contract is an executed plan, kept as history.
 
-| Method | Path                    | Body                                             | Response |
-|--------|-------------------------|--------------------------------------------------|----------|
-| GET    | `/admin/cachebox`       | —                                                | 200 `Stats` JSON |
-| POST   | `/admin/cachebox/delay` | `{"mu": float, "sigma": float, "seed"?: uint64}` | 204 (replaces delay source with lognormal distribution) |
-| DELETE | `/admin/cachebox`       | —                                                | 204 (clears store; preserves lifetime counters) |
+## Conventions
 
-### /admin/rules
+- Commits use conventional-commit subjects with a scope, for example `feat(netem): ...` or `fix(agent): ...`. Make one commit per request and stage files by name, not with `git add -A`.
+- The owner manages branches and merges. Do not push or open pull or merge requests unless asked; when asked to push, use `github`, not `origin`.
+- `docs/` describes current reality only. Brainstorming specs and implementation plans go under `docs/superpowers/`, which is gitignored here and stays local; when work ships, update the knowledge-base doc instead of committing the plan.
+- Handler changes need regenerated `docs/swagger.{yaml,json}` in the same commit; see `docs/openapi-conventions.md`.
 
-Runtime rule-set management against the host evaluator.
+## Read these
 
-| Method | Path           | Body                | Response |
-|--------|----------------|---------------------|----------|
-| GET    | `/admin/rules` | —                   | 200 `[]StaticRule` JSON |
-| POST   | `/admin/rules` | `[]StaticRule` JSON | 204 (atomic replace) |
-
-## SDK Bootstrap
-
-Services embed via `atropos.Serve(ctx, atropos.Config{...})`, which registers
-with manteion on startup so manteion can serve them rules and reconcile
-intent on rolling deploys. Registration, polling, and intent application are
-internal to `Serve`; the wire types below stay public because manteion
-imports them.
-
-### Types
-
-- `RegisterRequest{ID, Service, Version, Address, PollIntervalMs, Routes}` — the POST body. `Routes` is the optional HTTP route inventory for manteion's workflow-builder catalog.
-- `Route{Method, Path, Description, DependsOn}` — one published HTTP route. `DependsOn` entries are `"METHOD /path"` (same service) or `"service METHOD /path"` (fully qualified).
-- `RegisterResponse{Status, Rules, ActiveFault, FreezeCfg}` — the response. Rules/ActiveFault/FreezeCfg are populated when manteion has intent tracked for the service.
-- `CompiledRule`, `CompiledFault`, `CompiledComposition`, `CompiledCompositionMember` — the JSON wire format for rules, mirroring `manteion-go/internal/ruleconv`. `CompiledComposition` is carried on the wire but not yet executable on the SDK side; `DecodeCompiledRules` errors on composition rules.
-
-### Typical Usage
-
-```go
-h, shutdown, err := atropos.Serve(ctx, atropos.Config{
-    Service: os.Getenv("SERVICE_NAME"),
-    Version: version,
-    Routes:  routes,
-    Handler: mux,
-})
-if err != nil {
-    log.Fatalf("atropos: %v", err)
-}
-defer shutdown(ctx)
-http.ListenAndServe(addr, h)
-```
-
-Registration identity: `Config.InstanceID` > `MANTEION_INSTANCE_ID` >
-hostname > service name — resolved once and used for register, cache-push,
-and the fidelity endpoint alike.
-
-### Limitations (current)
-
-- The rule decoder supports all three fault categories: inline (latency, error, hang), network (latency, retransmit_delay, blackhole, drip, rst, throttle), and resource (cpu, disk, io, memory). Network faults require `Config.NetworkResolver`.
-- The `host=inline` path on network faults (per-request response shaping via RoundTripper) is recognized by the wire format but rejected with a v6 deferral error until `ToxicTransport` is implemented.
-- Composition rules are rejected on decode with a v6 deferral error — the SDK has no composition evaluator yet (parallel/sequential fault dispatch with direction inheritance is future work).
-- `DecodeCompiledRules` sorts decoded rules by `Priority` descending (higher = evaluated first). Equal-priority rules preserve input order.
+- `README.md`: embedding, the admin endpoints (Quick Start §4) and atroposd (§8).
+- `docs/plans/2026-10-30-desired-state-protocol.md`: the SDK-manteion contract, with the two errors noted above.
+- `deploy/sidecar/README.md` and `deploy/agent/README.md`: sidecar and node-agent deployment, including the k3s netem checks.

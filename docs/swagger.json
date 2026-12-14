@@ -1,8 +1,41 @@
 {
     "components": {
         "schemas": {
+            "atropos.CacheBoxContext": {
+                "properties": {
+                    "experiment_id": {
+                        "type": "string"
+                    },
+                    "key_headers": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "key_strategy": {
+                        "type": "string"
+                    },
+                    "miss_status": {
+                        "type": "integer"
+                    },
+                    "phase_id": {
+                        "type": "string"
+                    },
+                    "strategy_version": {
+                        "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
             "atropos.CacheBoxStats": {
                 "properties": {
+                    "delay": {
+                        "$ref": "#/components/schemas/cachebox.DelayStats"
+                    },
+                    "recordBuffer": {
+                        "$ref": "#/components/schemas/cachebox.RecordBufferStats"
+                    },
                     "recorder": {
                         "$ref": "#/components/schemas/cachebox.RecorderStats"
                     },
@@ -12,41 +45,139 @@
                 },
                 "type": "object"
             },
-            "atropos.CacheBoxWireEntry": {
+            "atropos.CompiledCacheBox": {
                 "properties": {
-                    "body": {
+                    "context": {
+                        "$ref": "#/components/schemas/atropos.CacheBoxContext"
+                    },
+                    "key_strategy": {
+                        "description": "\"exact\" | \"exact_with_host\" | \"exact_with_body\"",
+                        "type": "string"
+                    },
+                    "mode": {
+                        "description": "\"passthrough\" | \"replay\" | \"replay_with_delay\"",
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "atropos.CompiledComposition": {
+                "properties": {
+                    "duration_ms": {
+                        "type": "integer"
+                    },
+                    "execution_mode": {
+                        "type": "string"
+                    },
+                    "members": {
+                        "items": {
+                            "$ref": "#/components/schemas/atropos.CompiledCompositionMember"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "name": {
+                        "type": "string"
+                    },
+                    "ramp_down_ms": {
+                        "type": "integer"
+                    },
+                    "ramp_up_ms": {
+                        "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
+            "atropos.CompiledCompositionMember": {
+                "properties": {
+                    "composition": {
+                        "$ref": "#/components/schemas/atropos.CompiledComposition"
+                    },
+                    "direction": {
+                        "type": "string"
+                    },
+                    "fault": {
+                        "$ref": "#/components/schemas/atropos.CompiledFault"
+                    }
+                },
+                "type": "object"
+            },
+            "atropos.CompiledFault": {
+                "properties": {
+                    "category": {
+                        "description": "\"inline\" (default), \"network\", \"resource\"",
+                        "type": "string"
+                    },
+                    "duration_ms": {
+                        "type": "integer"
+                    },
+                    "fault_type": {
+                        "description": "fault type within category",
+                        "type": "string"
+                    },
+                    "id": {
+                        "description": "slot identity (service+category:type); unused on compiled rules",
+                        "type": "string"
+                    },
+                    "network": {
+                        "$ref": "#/components/schemas/atropos.NetworkEnvelope"
+                    },
+                    "params": {
                         "items": {
                             "type": "integer"
                         },
                         "type": "array",
                         "uniqueItems": false
                     },
-                    "header": {
+                    "ramp_down_ms": {
+                        "type": "integer"
+                    },
+                    "ramp_up_ms": {
+                        "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
+            "atropos.CompiledRule": {
+                "properties": {
+                    "cachebox": {
+                        "$ref": "#/components/schemas/atropos.CompiledCacheBox"
+                    },
+                    "composition": {
+                        "$ref": "#/components/schemas/atropos.CompiledComposition"
+                    },
+                    "fault": {
+                        "$ref": "#/components/schemas/atropos.CompiledFault"
+                    },
+                    "injection_point": {
+                        "type": "string"
+                    },
+                    "labels": {
                         "additionalProperties": {
-                            "items": {
-                                "type": "string"
-                            },
-                            "type": "array"
+                            "type": "string"
                         },
                         "type": "object"
                     },
-                    "key": {
+                    "mode": {
                         "type": "string"
                     },
-                    "observed_latency_us": {
-                        "type": "integer"
-                    },
-                    "recorded_at": {
+                    "name": {
                         "type": "string"
                     },
-                    "status_code": {
+                    "priority": {
                         "type": "integer"
+                    },
+                    "start_policy": {
+                        "type": "string"
                     }
                 },
                 "type": "object"
             },
             "atropos.DelayRequest": {
                 "properties": {
+                    "context": {
+                        "$ref": "#/components/schemas/atropos.CacheBoxContext"
+                    },
                     "mu": {
                         "type": "number"
                     },
@@ -74,25 +205,32 @@
                         "description": "\"inline\" (default), \"network\", \"resource\"",
                         "type": "string"
                     },
-                    "config": {
-                        "description": "extended config for network/resource/inline",
+                    "duration_ms": {
+                        "type": "integer"
+                    },
+                    "fault_type": {
+                        "description": "fault type within category",
+                        "type": "string"
+                    },
+                    "id": {
+                        "description": "slot identity (service+category:type); unused on compiled rules",
+                        "type": "string"
+                    },
+                    "network": {
+                        "$ref": "#/components/schemas/atropos.NetworkEnvelope"
+                    },
+                    "params": {
                         "items": {
                             "type": "integer"
                         },
                         "type": "array",
                         "uniqueItems": false
                     },
-                    "duration_ms": {
-                        "description": "0 = infinite (whitelist enforced server-side)",
+                    "ramp_down_ms": {
                         "type": "integer"
                     },
-                    "id": {
-                        "description": "unique identifier (service+category:type)",
-                        "type": "string"
-                    },
-                    "type": {
-                        "description": "fault type within category",
-                        "type": "string"
+                    "ramp_up_ms": {
+                        "type": "integer"
                     }
                 },
                 "type": "object"
@@ -113,8 +251,107 @@
                 },
                 "type": "object"
             },
+            "atropos.FidelityMissReasons": {
+                "properties": {
+                    "body_buffer_failed": {
+                        "type": "integer"
+                    },
+                    "key_absent": {
+                        "type": "integer"
+                    },
+                    "not_committed": {
+                        "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
+            "atropos.FidelityPreloadState": {
+                "properties": {
+                    "checksum": {
+                        "type": "string"
+                    },
+                    "committed": {
+                        "type": "boolean"
+                    },
+                    "committed_at": {
+                        "type": "string"
+                    },
+                    "entries": {
+                        "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
+            "atropos.FidelityReplayAge": {
+                "properties": {
+                    "max": {
+                        "type": "integer"
+                    },
+                    "mean": {
+                        "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
+            "atropos.FidelitySnapshot": {
+                "properties": {
+                    "experiment_id": {
+                        "type": "string"
+                    },
+                    "instance_id": {
+                        "type": "string"
+                    },
+                    "key_collisions_divergent": {
+                        "type": "integer"
+                    },
+                    "key_collisions_identical": {
+                        "type": "integer"
+                    },
+                    "miss_reasons": {
+                        "$ref": "#/components/schemas/atropos.FidelityMissReasons"
+                    },
+                    "phase_id": {
+                        "type": "string"
+                    },
+                    "preload": {
+                        "$ref": "#/components/schemas/atropos.FidelityPreloadState"
+                    },
+                    "push_rejected_terminal": {
+                        "type": "integer"
+                    },
+                    "record_dropped": {
+                        "type": "integer"
+                    },
+                    "record_enqueued": {
+                        "type": "integer"
+                    },
+                    "record_pushed": {
+                        "type": "integer"
+                    },
+                    "replay_age_ms": {
+                        "$ref": "#/components/schemas/atropos.FidelityReplayAge"
+                    },
+                    "replay_hits": {
+                        "type": "integer"
+                    },
+                    "replay_misses": {
+                        "type": "integer"
+                    },
+                    "service": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
             "atropos.HealthStatus": {
                 "properties": {
+                    "capture": {
+                        "type": "string"
+                    },
+                    "host": {
+                        "description": "Host and Capture say which instrument host answered (\"in-process\" |\n\"sidecar\") and, for the sidecar, how traffic reaches it (\"explicit\" |\n\"transparent\").",
+                        "type": "string"
+                    },
                     "last_successful_poll_at": {
                         "type": "string"
                     },
@@ -137,10 +374,224 @@
                 },
                 "type": "object"
             },
+            "atropos.NetworkEnvelope": {
+                "properties": {
+                    "direction": {
+                        "description": "Direction selects which half of a proxied connection to apply the\ntoxic to: \"upstream\" (client \u2192 server, request bytes) or \"downstream\"\n(server \u2192 client, response bytes). It defaults to \"upstream\" with\nHost==\"proxy\" and to \"downstream\" with Host==\"inline\".",
+                        "type": "string"
+                    },
+                    "host": {
+                        "description": "Host selects where the toxic runs.\n  \"proxy\"  \u2192 TCP proxy (requires a NetworkResolver; the in-process default)\n  \"inline\" \u2192 armed policy on the atroposd sidecar's proxied upstream calls\nThe in-process host has no proxied connection to shape: it skips a rule\nwith Host==\"inline\" (reported as unsupported) and rejects a single\n/admin/fault slot with 400. An empty Host means \"inline\" on a host that\nowns the proxied connections (the sidecar) and \"proxy\" in-process.",
+                        "type": "string"
+                    },
+                    "scope": {
+                        "description": "Scope is the fraction of connections (proxy) or requests (inline)\nto which the toxic applies. Zero means 1.0 (all).",
+                        "type": "number"
+                    },
+                    "target": {
+                        "description": "Target is the logical name of the upstream service. Required for both\nhosts. With Host==\"proxy\" a NetworkResolver turns it into a\n(listen, upstream) address pair; with Host==\"inline\" it is the\nupstream's host or host:port, matched against the outbound request's\nhost (a target without a port matches any port).",
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "atropos.PreloadAbortRequest": {
+                "properties": {
+                    "experiment_id": {
+                        "type": "string"
+                    },
+                    "phase_id": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "atropos.PreloadBeginRequest": {
+                "properties": {
+                    "experiment_id": {
+                        "type": "string"
+                    },
+                    "key_headers": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "key_strategy": {
+                        "type": "string"
+                    },
+                    "max_bytes": {
+                        "type": "integer"
+                    },
+                    "phase_id": {
+                        "type": "string"
+                    },
+                    "source_phase_id": {
+                        "type": "string"
+                    },
+                    "strategy_version": {
+                        "type": "integer"
+                    },
+                    "total_chunks": {
+                        "type": "integer"
+                    },
+                    "total_entries": {
+                        "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
+            "atropos.PreloadBeginResponse": {
+                "properties": {
+                    "ok": {
+                        "type": "boolean"
+                    }
+                },
+                "type": "object"
+            },
+            "atropos.PreloadChunkRequest": {
+                "properties": {
+                    "chunk_seq": {
+                        "type": "integer"
+                    },
+                    "entries": {
+                        "items": {
+                            "$ref": "#/components/schemas/cachebox.WireEntry"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "experiment_id": {
+                        "type": "string"
+                    },
+                    "phase_id": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "atropos.PreloadChunkResponse": {
+                "properties": {
+                    "staged_total": {
+                        "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
+            "atropos.PreloadCommitRequest": {
+                "properties": {
+                    "checksum": {
+                        "type": "string"
+                    },
+                    "experiment_id": {
+                        "type": "string"
+                    },
+                    "phase_id": {
+                        "type": "string"
+                    },
+                    "total_entries": {
+                        "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
+            "atropos.PreloadCommitResponse": {
+                "properties": {
+                    "checksum": {
+                        "type": "string"
+                    },
+                    "loaded": {
+                        "type": "integer"
+                    },
+                    "ok": {
+                        "type": "boolean"
+                    }
+                },
+                "type": "object"
+            },
+            "atropos.ReplaySetRef": {
+                "properties": {
+                    "count": {
+                        "type": "integer"
+                    },
+                    "experiment_id": {
+                        "type": "string"
+                    },
+                    "id": {
+                        "type": "string"
+                    },
+                    "key_strategy": {
+                        "type": "string"
+                    },
+                    "phase_id": {
+                        "type": "string"
+                    },
+                    "sha256": {
+                        "description": "W5 digest over entries (cachebox.SetChecksum)",
+                        "type": "string"
+                    },
+                    "size_bytes": {
+                        "type": "integer"
+                    },
+                    "url": {
+                        "description": "relative to the manteion base URL",
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "atropos.ReplaySetStatus": {
+                "properties": {
+                    "id": {
+                        "type": "string"
+                    },
+                    "state": {
+                        "description": "fetching | committed | failed",
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "atropos.RuleSync": {
+                "properties": {
+                    "active_faults": {
+                        "items": {
+                            "$ref": "#/components/schemas/atropos.FaultRequest"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "etag": {
+                        "description": "Etag is the ETag of this materialized document: a hash of its content\nalone, never the generation (that travels in Version and in the\nX-Atropos-Generation header), so an unchanged document keeps its ETag\nwhile the generation moves. The instance treats it as opaque and sends\nit back as `If-None-Match`.",
+                        "type": "string"
+                    },
+                    "freeze_cfg": {
+                        "$ref": "#/components/schemas/atropos.DelayRequest"
+                    },
+                    "replay_set": {
+                        "$ref": "#/components/schemas/atropos.ReplaySetRef",
+                        "description": "ReplaySet is the replay set desired on this instance: absent means no replay\nset is desired, so the instance clears one it holds. Present, it names the\nset to pull: ExperimentID and PhaseID are the (experiment, phase) pair it\nis installed under (the cache-box serves it only to the rule whose context\nmatches that pair), ID is `sha256:<hex>` of the artifact bytes fetched from\nURL, and SHA256 is the W5 digest over its entries."
+                    },
+                    "rules": {
+                        "items": {
+                            "$ref": "#/components/schemas/atropos.CompiledRule"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "version": {
+                        "description": "the generation, kept under the old name",
+                        "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
             "atropos.StaticRule": {
                 "properties": {
                     "decision": {
-                        "$ref": "#/components/schemas/evaluator.Decision"
+                        "$ref": "#/components/schemas/evaluator.Decision",
+                        "description": "returned on match (copied, not aliased)"
                     },
                     "labels": {
                         "additionalProperties": {
@@ -158,6 +609,115 @@
                 },
                 "type": "object"
             },
+            "atropos.StatusReport": {
+                "properties": {
+                    "applied_generation": {
+                        "type": "integer"
+                    },
+                    "errors": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "etag": {
+                        "type": "string"
+                    },
+                    "instance_id": {
+                        "type": "string"
+                    },
+                    "replay_set": {
+                        "$ref": "#/components/schemas/atropos.ReplaySetStatus"
+                    },
+                    "service": {
+                        "type": "string"
+                    },
+                    "unsupported": {
+                        "items": {
+                            "$ref": "#/components/schemas/atropos.UnsupportedRule"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    }
+                },
+                "type": "object"
+            },
+            "atropos.UnsupportedRule": {
+                "properties": {
+                    "category": {
+                        "type": "string"
+                    },
+                    "rule": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "cachebox.CacheBoxContext": {
+                "properties": {
+                    "experiment_id": {
+                        "type": "string"
+                    },
+                    "key_headers": {
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "key_strategy": {
+                        "type": "string"
+                    },
+                    "miss_status": {
+                        "type": "integer"
+                    },
+                    "phase_id": {
+                        "type": "string"
+                    },
+                    "strategy_version": {
+                        "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
+            "cachebox.DelayStats": {
+                "properties": {
+                    "experimentID": {
+                        "type": "string"
+                    },
+                    "installed": {
+                        "type": "boolean"
+                    },
+                    "mu": {
+                        "type": "number"
+                    },
+                    "phaseID": {
+                        "type": "string"
+                    },
+                    "sigma": {
+                        "type": "number"
+                    }
+                },
+                "type": "object"
+            },
+            "cachebox.RecordBufferStats": {
+                "properties": {
+                    "collisionsDivergent": {
+                        "type": "integer"
+                    },
+                    "collisionsIdentical": {
+                        "type": "integer"
+                    },
+                    "entries": {
+                        "type": "integer"
+                    },
+                    "overflowDropped": {
+                        "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
             "cachebox.RecorderStats": {
                 "properties": {
                     "dropped": {
@@ -168,6 +728,20 @@
                     },
                     "recorded": {
                         "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
+            "cachebox.RequestMeta": {
+                "properties": {
+                    "host": {
+                        "type": "string"
+                    },
+                    "method": {
+                        "type": "string"
+                    },
+                    "path": {
+                        "type": "string"
                     }
                 },
                 "type": "object"
@@ -192,6 +766,51 @@
                 },
                 "type": "object"
             },
+            "cachebox.WireEntry": {
+                "properties": {
+                    "body": {
+                        "items": {
+                            "type": "integer"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "header": {
+                        "additionalProperties": {
+                            "items": {
+                                "type": "string"
+                            },
+                            "type": "array"
+                        },
+                        "type": "object"
+                    },
+                    "key": {
+                        "type": "string"
+                    },
+                    "key_strategy": {
+                        "type": "string"
+                    },
+                    "observed_latency_us": {
+                        "type": "integer"
+                    },
+                    "recorded_at": {
+                        "type": "string"
+                    },
+                    "request_meta": {
+                        "$ref": "#/components/schemas/cachebox.RequestMeta"
+                    },
+                    "response_body_sha256": {
+                        "type": "string"
+                    },
+                    "status_code": {
+                        "type": "integer"
+                    },
+                    "strategy_version": {
+                        "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
             "evaluator.CacheBoxAction": {
                 "enum": [
                     0,
@@ -208,13 +827,16 @@
                 ]
             },
             "evaluator.Decision": {
-                "description": "returned on match (copied, not aliased)",
                 "properties": {
                     "cacheBox": {
                         "$ref": "#/components/schemas/evaluator.CacheBoxAction"
                     },
+                    "cacheBoxContext": {
+                        "$ref": "#/components/schemas/cachebox.CacheBoxContext",
+                        "description": "CacheBoxContext, when present, is authoritative end-to-end (design\ndoc Q3): its KeyStrategy/KeyHeaders/MissStatus take precedence over\nCacheBoxKeyStrategy and the CacheBox's construction-time default.\nPopulated at rule-match time from the matched rule's compiled\ncache-box context (or the freeze command's, for the freeze path)."
+                    },
                     "cacheBoxKeyStrategy": {
-                        "description": "\"exact\" | \"exact_with_host\" | \"exact_with_body\"; empty = default",
+                        "description": "legacy, construction-time-only hint; empty = default. Superseded by CacheBoxContext when present.",
                         "type": "string"
                     },
                     "fault": {},
@@ -288,13 +910,14 @@
         }
     },
     "info": {
-        "description": "Admin and health handlers exposed by the atropos-go SDK.\nHost services mount these handlers on an internal/admin mux.\nThe generated spec documents the recommended mount paths used\nby README examples.",
+        "description": "Admin and health handlers exposed by the atropos-go SDK.\nServe mounts these on the returned handler at the documented\npaths; the generated spec documents that control surface.\nThe manteion-protocol operations document the desired-state\nendpoints the SDK calls (the poll and the status report);\nmanteion serves those, Serve does not mount them.",
         "title": "Atropos SDK Admin API",
         "version": "1.0"
     },
     "paths": {
         "/admin/cachebox": {
             "delete": {
+                "description": "Clears the record-side store and the installed replay set.",
                 "responses": {
                     "204": {
                         "description": "cache cleared"
@@ -316,6 +939,7 @@
                 ]
             },
             "get": {
+                "description": "Store, recorder and record-buffer counters, plus the replay_with_delay source in force: whether a fitted source is installed, its mu and sigma, and the (experiment_id, phase_id) it is scoped to (both empty = every replay). The stats structs carry no JSON tags, so the response keys are the Go field names (Delay.Installed, Store.Entries, ...), not the camelCase names the response schema renders; the keys are a wire surface and stay as they are.",
                 "responses": {
                     "200": {
                         "content": {
@@ -346,20 +970,14 @@
         },
         "/admin/cachebox/delay": {
             "post": {
+                "description": "Installs a lognormal delay source for replay_with_delay. A context scopes it to its (experiment_id, phase_id): a replay under any other pair keeps sleeping the entry's observed latency, and without a context the source applies to every replay. A source installed here lasts until the next desired-state 200 answer without freeze_cfg clears it; a 304 leaves it.",
                 "requestBody": {
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/atropos.DelayRequest",
-                                        "summary": "delay",
-                                        "description": "delay distribution"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/atropos.DelayRequest",
+                                "summary": "delay",
+                                "description": "delay distribution"
                             }
                         }
                     },
@@ -378,7 +996,7 @@
                                 }
                             }
                         },
-                        "description": "invalid delay request"
+                        "description": "malformed JSON, negative mu or sigma, or a context naming only one of experiment_id and phase_id"
                     },
                     "405": {
                         "content": {
@@ -392,62 +1010,6 @@
                     }
                 },
                 "summary": "Configure cache-box replay delay",
-                "tags": [
-                    "admin"
-                ]
-            }
-        },
-        "/admin/cachebox/entries": {
-            "post": {
-                "description": "Inserts wire-format cache entries into the cache-box store.",
-                "requestBody": {
-                    "content": {
-                        "application/json": {
-                            "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "items": {
-                                            "$ref": "#/components/schemas/atropos.CacheBoxWireEntry"
-                                        },
-                                        "title": "entries",
-                                        "type": "array"
-                                    }
-                                ]
-                            }
-                        }
-                    },
-                    "description": "cache entries",
-                    "required": true
-                },
-                "responses": {
-                    "204": {
-                        "description": "entries inserted"
-                    },
-                    "400": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/atropos.ErrorResponse"
-                                }
-                            }
-                        },
-                        "description": "invalid entries"
-                    },
-                    "405": {
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "$ref": "#/components/schemas/atropos.ErrorResponse"
-                                }
-                            }
-                        },
-                        "description": "method not allowed"
-                    }
-                },
-                "summary": "Preload cache-box entries",
                 "tags": [
                     "admin"
                 ]
@@ -516,16 +1078,9 @@
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/atropos.FaultRequest",
-                                        "summary": "fault",
-                                        "description": "fault request"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/atropos.FaultRequest",
+                                "summary": "fault",
+                                "description": "fault request"
                             }
                         }
                     },
@@ -603,31 +1158,25 @@
                 ]
             },
             "post": {
+                "description": "Applies the rule set through the single apply path the manteion sync also uses, scoped to rules: admin fault slots, the delay source and the installed replay set stay as they are. Rules this host cannot execute (a category outside its capabilities, quota resource faults in-process, network host=inline outside the sidecar or host=proxy without a resolver, compositions) are skipped per rule, logged and counted in atropos_rules_unsupported_total{category}; the rest apply and the answer is 204. A rule that does not decode is skipped and logged, not counted, and the answer is 422; the pushed set less the skipped rules replaces the installed one (an empty set when no rule decodes). Connected to manteion, a push is a short-lived override: it clears the ETag the instance holds, so the next poll is unconditional and its 200 re-applies the desired state over the pushed set, at most one long-poll hold plus the apply later; the push sends no status report. Offline, the pushed set holds until the next push.",
                 "requestBody": {
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "items": {
-                                            "$ref": "#/components/schemas/atropos.StaticRule"
-                                        },
-                                        "title": "rules",
-                                        "type": "array"
-                                    }
-                                ]
+                                "items": {
+                                    "$ref": "#/components/schemas/atropos.CompiledRule"
+                                },
+                                "title": "rules",
+                                "type": "array"
                             }
                         }
                     },
-                    "description": "replacement rules",
+                    "description": "replacement rules (null clears the set)",
                     "required": true
                 },
                 "responses": {
                     "204": {
-                        "description": "rules replaced"
+                        "description": "rules replaced (rules this host cannot execute are skipped)"
                     },
                     "400": {
                         "content": {
@@ -637,7 +1186,211 @@
                                 }
                             }
                         },
-                        "description": "invalid rules"
+                        "description": "malformed JSON"
+                    },
+                    "405": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/atropos.ErrorResponse"
+                                }
+                            }
+                        },
+                        "description": "method not allowed"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/atropos.ErrorResponse"
+                                }
+                            }
+                        },
+                        "description": "some rules did not decode and were skipped; the rest replaced the installed set (an empty set when none decoded); error joins the per-rule messages with '; '"
+                    },
+                    "500": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/atropos.ErrorResponse"
+                                }
+                            }
+                        },
+                        "description": "hard error: this host cannot hold rules, nothing was applied"
+                    }
+                },
+                "summary": "Replace runtime rules",
+                "tags": [
+                    "admin"
+                ]
+            }
+        },
+        "/api/v1/sdk/rules": {
+            "get": {
+                "description": "Served by manteion, not by Serve: the SDK is the client. version is the generation the instance holds, If-None-Match the ETag of the document it holds (sent only when it holds one), and wait (seconds) asks manteion to hold the request (the SDK sends 30): manteion holds it only when version is the service's current generation and the ETag matches, until the generation changes or the wait elapses, and answers a matching ETag with any other version (older, absent or zero, or ahead after a manteion database reset) 304 at once, carrying the current generation. The ETag is a content hash alone; the generation travels in X-Atropos-Generation and in the body's version. The SDK treats the ETag as opaque. 200 is applied through the single apply path and reported with POST /api/v1/sdk/status; 304 means the document is unchanged and the instance adopts the generation without applying.",
+                "parameters": [
+                    {
+                        "description": "service name",
+                        "in": "query",
+                        "name": "service",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "instance id",
+                        "in": "query",
+                        "name": "instance_id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "generation the instance holds",
+                        "in": "query",
+                        "name": "version",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "long-poll hold in seconds",
+                        "in": "query",
+                        "name": "wait",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "ETag of the document the instance holds",
+                        "in": "header",
+                        "name": "If-None-Match",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/atropos.RuleSync"
+                                }
+                            }
+                        },
+                        "description": "the full desired state",
+                        "headers": {
+                            "ETag": {
+                                "description": "ETag of the document",
+                                "schema": {
+                                    "type": "string"
+                                }
+                            },
+                            "X-Atropos-Generation": {
+                                "description": "generation of the desired state",
+                                "schema": {
+                                    "type": "integer"
+                                }
+                            }
+                        }
+                    },
+                    "304": {
+                        "description": "unchanged since If-None-Match",
+                        "headers": {
+                            "ETag": {
+                                "description": "ETag of the document",
+                                "schema": {
+                                    "type": "string"
+                                }
+                            },
+                            "X-Atropos-Generation": {
+                                "description": "generation of the desired state, to adopt",
+                                "schema": {
+                                    "type": "integer"
+                                }
+                            }
+                        }
+                    }
+                },
+                "summary": "Poll the desired state (served by manteion)",
+                "tags": [
+                    "manteion-protocol"
+                ]
+            }
+        },
+        "/api/v1/sdk/status": {
+            "post": {
+                "description": "Served by manteion, not by Serve: the SDK is the client. Sent after every apply and whenever the replay-set state changes. The report is a full snapshot of what the instance holds: unsupported and errors replace the previous report (an empty list clears it), and replay_set names the desired replay set and its pull state (fetching and failed name a set not yet held, while an earlier committed set may still be installed): an absent replay_set means none is desired. Any 2xx counts as delivered (manteion answers 204); a report that fails to send is re-sent.",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/atropos.StatusReport",
+                                "summary": "status",
+                                "description": "what the instance holds"
+                            }
+                        }
+                    },
+                    "description": "what the instance holds",
+                    "required": true
+                },
+                "responses": {
+                    "204": {
+                        "description": "report stored"
+                    }
+                },
+                "summary": "Report the desired state held (served by manteion)",
+                "tags": [
+                    "manteion-protocol"
+                ]
+            }
+        },
+        "/cachebox/fidelity": {
+            "get": {
+                "description": "Synchronous, pull-based snapshot of everything needed to compute a phase's VALID/INVALID verdict from this instance (design doc Q6).",
+                "parameters": [
+                    {
+                        "description": "experiment id",
+                        "in": "query",
+                        "name": "experiment_id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "phase id",
+                        "in": "query",
+                        "name": "phase_id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/atropos.FidelitySnapshot"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/atropos.ErrorResponse"
+                                }
+                            }
+                        },
+                        "description": "missing experiment_id or phase_id"
                     },
                     "405": {
                         "content": {
@@ -650,9 +1403,227 @@
                         "description": "method not allowed"
                     }
                 },
-                "summary": "Replace runtime rules",
+                "summary": "Read per-(experiment, phase) cache-box fidelity counters",
                 "tags": [
-                    "admin"
+                    "cachebox"
+                ]
+            }
+        },
+        "/cachebox/preload/abort": {
+            "post": {
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/atropos.PreloadAbortRequest",
+                                "summary": "abort",
+                                "description": "preload abort"
+                            }
+                        }
+                    },
+                    "description": "preload abort",
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "description": "staging dropped"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/atropos.ErrorResponse"
+                                }
+                            }
+                        },
+                        "description": "invalid request"
+                    }
+                },
+                "summary": "Abort a staged cache-box preload",
+                "tags": [
+                    "cachebox"
+                ]
+            }
+        },
+        "/cachebox/preload/begin": {
+            "post": {
+                "description": "Clears any prior staging for (experiment_id, phase_id) and starts a new one.",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/atropos.PreloadBeginRequest",
+                                "summary": "begin",
+                                "description": "preload begin"
+                            }
+                        }
+                    },
+                    "description": "preload begin",
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/atropos.PreloadBeginResponse"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/atropos.ErrorResponse"
+                                }
+                            }
+                        },
+                        "description": "invalid request"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/atropos.ErrorResponse"
+                                }
+                            }
+                        },
+                        "description": "unsupported key_strategy"
+                    },
+                    "413": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/atropos.ErrorResponse"
+                                }
+                            }
+                        },
+                        "description": "too_large"
+                    }
+                },
+                "summary": "Start a staged cache-box preload",
+                "tags": [
+                    "cachebox"
+                ]
+            }
+        },
+        "/cachebox/preload/chunk": {
+            "post": {
+                "description": "Idempotent by chunk_seq -- redelivering the same chunk_seq does not double-count.",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/atropos.PreloadChunkRequest",
+                                "summary": "chunk",
+                                "description": "preload chunk"
+                            }
+                        }
+                    },
+                    "description": "preload chunk",
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/atropos.PreloadChunkResponse"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/atropos.ErrorResponse"
+                                }
+                            }
+                        },
+                        "description": "invalid request"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/atropos.ErrorResponse"
+                                }
+                            }
+                        },
+                        "description": "no active preload for this pair"
+                    },
+                    "413": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/atropos.ErrorResponse"
+                                }
+                            }
+                        },
+                        "description": "too_large"
+                    }
+                },
+                "summary": "Append a chunk to a staged cache-box preload",
+                "tags": [
+                    "cachebox"
+                ]
+            }
+        },
+        "/cachebox/preload/commit": {
+            "post": {
+                "description": "Verifies count+checksum (wire spec \u00a7W5); on match, atomically installs the staged set as the replay set for the pair. On mismatch, staging is dropped and any previously installed set is left untouched.",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "$ref": "#/components/schemas/atropos.PreloadCommitRequest",
+                                "summary": "commit",
+                                "description": "preload commit"
+                            }
+                        }
+                    },
+                    "description": "preload commit",
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/atropos.PreloadCommitResponse"
+                                }
+                            }
+                        },
+                        "description": "checksum matched, swap happened"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/atropos.ErrorResponse"
+                                }
+                            }
+                        },
+                        "description": "invalid request"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/atropos.PreloadCommitResponse"
+                                }
+                            }
+                        },
+                        "description": "checksum mismatch, no swap"
+                    }
+                },
+                "summary": "Commit a staged cache-box preload",
+                "tags": [
+                    "cachebox"
                 ]
             }
         },

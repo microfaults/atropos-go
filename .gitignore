@@ -37,3 +37,6 @@ go.work.sum
 
 # Plugin scratch (superpowers)
 docs/superpowers/
+
+# Local agent worktrees and settings
+.claude/
