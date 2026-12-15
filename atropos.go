@@ -1,64 +1,83 @@
-// Package atropos provides OpenTelemetry instrumentation and fault
-// injection for Go services. See README.md for architecture and usage.
+// @title       Atropos SDK Admin API
+// @version     1.0
+// @description Admin and health handlers exposed by the atropos-go SDK.
+// @description Serve mounts these on the returned handler at the documented
+// @description paths; the generated spec documents that control surface.
+// @description The manteion-protocol operations document the desired-state
+// @description endpoints the SDK calls (the poll and the status report);
+// @description manteion serves those, Serve does not mount them.
+//
+// Package atropos embeds the faults-lab measurement instrument in a Go
+// service: OpenTelemetry instrumentation, rule-driven fault injection, the
+// record/replay cache-box, and the manteion control-plane connection.
+//
+// Serve is the embed path — see its doc for the full wiring. EgressTransport
+// wraps a service's outbound HTTP client so egress rules (faults and
+// cache-box record/replay) apply. Everything else exported here is a wire
+// type shared with manteion (see types.go); the instrument itself lives in
+// internal/instrument and is shared with the atroposd sidecar host.
 package atropos
 
 import (
-	"git.ucsc.edu/microfaults/atropos-go/internal/cachebox"
-	"git.ucsc.edu/microfaults/atropos-go/internal/interceptor"
-	"git.ucsc.edu/microfaults/atropos-go/internal/trace"
+	"sync/atomic"
+
+	"github.com/microfaults/atropos-go/internal/cachebox"
+	"github.com/microfaults/atropos-go/internal/evaluator"
+	"github.com/microfaults/atropos-go/internal/interceptor"
+	"github.com/microfaults/atropos-go/internal/metrics"
+	"github.com/microfaults/atropos-go/internal/trace"
 )
 
-var defaultInterceptor *Interceptor
+var (
+	// defaultInterceptor is the process-wide policy dispatcher. It is an
+	// atomic pointer so the middleware can resolve it per request/round-trip:
+	// an EgressTransport built before Serve runs still routes through the
+	// evaluator Serve installs — construction order cannot strand a client
+	// on the tracing-only baseline.
+	defaultInterceptor atomic.Pointer[interceptor.Interceptor]
+
+	// defaultRegistry holds every running background fault so rule/slot
+	// removal can stop it. It is created ONCE in init() and handed to the
+	// core Serve builds: the registry is rule-name-keyed and
+	// evaluator-agnostic, so reconfiguring the evaluator/cache-box must not
+	// orphan the faults the live middleware is still routing through it
+	// (A1).
+	defaultRegistry *interceptor.FaultRegistry
+)
 
 func init() {
-	defaultInterceptor = interceptor.New(nil, trace.NewOTelTracer())
+	defaultRegistry = interceptor.NewFaultRegistry()
+	defaultInterceptor.Store(interceptor.New(nil, trace.NewOTelTracer(),
+		interceptor.WithRegistry(defaultRegistry),
+		interceptor.WithInjectionHook(metrics.FaultInjectionHook(""))))
 }
 
-// ConfigureOption mutates the package-level interceptor configuration when
-// passed to Configure.
-type ConfigureOption func(*configureState)
-
-type configureState struct {
-	eval     Evaluator
-	cacheBox *cachebox.CacheBox
+// currentInterceptor returns the live package interceptor.
+func currentInterceptor() *interceptor.Interceptor {
+	return defaultInterceptor.Load()
 }
 
-// WithEvaluator sets the rule engine used on every injection-point check.
-// A nil evaluator is equivalent to "no evaluator" (tracing-only, no faults).
-func WithEvaluator(e Evaluator) ConfigureOption {
-	return func(s *configureState) { s.eval = e }
-}
-
-// WithCacheBoxCoordinator attaches a cache-box coordinator to the default
-// interceptor. Pass nil to disable cache-box.
-func WithCacheBoxCoordinator(cb *cachebox.CacheBox) ConfigureOption {
-	return func(s *configureState) { s.cacheBox = cb }
-}
-
-// Configure replaces the default package-level interceptor with a newly
-// constructed one built from the supplied options. Calling Configure with
-// no options resets the interceptor to "no evaluator, no cache-box"
-// (tracing only) -- this is the migration path for legacy callers that
-// previously wrote `atropos.Configure(nil)`.
+// DefaultInterceptor returns the package-level interceptor installed by
+// Serve (or the tracing-only baseline before Serve runs). It exists for the
+// grpc subpackage's constructors, which take one explicitly:
 //
-// Legacy positional call sites of the form `atropos.Configure(eval)` must
-// migrate to `atropos.Configure(atropos.WithEvaluator(eval))`.
-func Configure(opts ...ConfigureOption) {
-	s := configureState{}
-	for _, opt := range opts {
-		if opt == nil {
-			continue
-		}
-		opt(&s)
-	}
-	var interceptOpts []interceptor.Option
-	if s.cacheBox != nil {
-		interceptOpts = append(interceptOpts, interceptor.WithCacheBox(s.cacheBox))
-	}
-	defaultInterceptor = interceptor.New(s.eval, trace.NewOTelTracer(), interceptOpts...)
+//	atroposgrpc.UnaryServerInterceptor(atropos.DefaultInterceptor())
+func DefaultInterceptor() *Interceptor {
+	return currentInterceptor()
 }
 
-// DefaultInterceptor returns the package-level interceptor.
-func DefaultInterceptor() *Interceptor {
-	return defaultInterceptor
+// configure swaps the package-level interceptor to one built around eval
+// and cb over the process-lifetime registry. Serve installs its core's
+// interceptor directly; this remains for tests that pin a private
+// evaluator. The fault registry is deliberately NOT swapped or closed here
+// (A1).
+func configure(eval evaluator.Evaluator, cb *cachebox.CacheBox) {
+	opts := []interceptor.Option{
+		interceptor.WithInjectionHook(metrics.FaultInjectionHook("")),
+		interceptor.WithRegistry(defaultRegistry),
+	}
+	if cb != nil {
+		opts = append(opts, interceptor.WithCacheBox(cb))
+	}
+	defaultInterceptor.Store(interceptor.New(eval, trace.NewOTelTracer(), opts...))
 }

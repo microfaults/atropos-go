@@ -2,137 +2,34 @@ package atropos
 
 import (
 	"net/http"
-	"strconv"
-	"time"
 
-	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"github.com/microfaults/atropos-go/internal/instrument"
+	"github.com/microfaults/atropos-go/internal/interceptor"
 )
 
-// MiddlewareOption configures IngressMiddleware or EgressTransport.
-type MiddlewareOption interface {
-	applyMiddleware(*middlewareConfig)
+// ingressMiddleware is the shared ingress composition (metrics → otelhttp
+// server span → fault check) Serve wraps the business handler in; control
+// paths are mounted beside it.
+func ingressMiddleware(next http.Handler, serviceName string, i *interceptor.Interceptor) http.Handler {
+	return instrument.IngressMiddleware(next, serviceName, i)
 }
 
-type middlewareConfig struct {
-	interceptor *Interceptor
+// EgressTransport composes otelhttp client spans with fault injection and
+// cache-box dispatch for a service's own outbound calls:
+//
+//	client := &http.Client{Transport: atropos.EgressTransport(nil)}
+//
+// A nil base uses http.DefaultTransport. The interceptor is resolved per
+// round-trip, so a client built before Serve runs still picks up the
+// evaluator and cache-box Serve installs.
+func EgressTransport(base http.RoundTripper) http.RoundTripper {
+	return egressTransport(base, currentInterceptor)
 }
 
-func defaultMiddlewareConfig() middlewareConfig {
-	return middlewareConfig{
-		interceptor: defaultInterceptor,
-	}
-}
-
-type middlewareOptionFunc func(*middlewareConfig)
-
-func (f middlewareOptionFunc) applyMiddleware(c *middlewareConfig) { f(c) }
-
-// WithInterceptor overrides the default package-level interceptor
-// for this middleware instance.
-func WithInterceptor(i *Interceptor) MiddlewareOption {
-	return middlewareOptionFunc(func(c *middlewareConfig) { c.interceptor = i })
-}
-
-// IngressMiddleware composes otelhttp request spans with fault injection and
-// records Prometheus metrics (request count, duration histogram).
-func IngressMiddleware(next http.Handler, serviceName string, opts ...MiddlewareOption) http.Handler {
-	cfg := defaultMiddlewareConfig()
-	for _, o := range opts {
-		o.applyMiddleware(&cfg)
-	}
-
-	// Inner: fault injection check (creates fault span as child).
-	faulted := cfg.interceptor.IngressMiddleware(next)
-	// Middle: otelhttp request span (becomes parent of fault span).
-	traced := otelhttp.NewHandler(faulted, serviceName)
-	// Outer: metrics recording.
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rec := &statusRecorder{ResponseWriter: w, statusCode: http.StatusOK}
-		start := time.Now()
-
-		traced.ServeHTTP(rec, r)
-
-		duration := time.Since(start).Seconds()
-		status := strconv.Itoa(rec.statusCode)
-		httpServerRequestDuration.WithLabelValues(r.Method, status, serviceName).Observe(duration)
-		httpServerRequestsTotal.WithLabelValues(r.Method, status, serviceName).Inc()
-	})
-}
-
-// EgressTransport composes otelhttp client spans with fault injection.
-func EgressTransport(base http.RoundTripper, opts ...MiddlewareOption) http.RoundTripper {
-	cfg := defaultMiddlewareConfig()
-	for _, o := range opts {
-		o.applyMiddleware(&cfg)
-	}
-
-	if base == nil {
-		base = http.DefaultTransport
-	}
-
-	// Inner: fault injection check (creates fault span as child).
-	faulted := cfg.interceptor.EgressTransport(base)
-	// Middle: otelhttp client span (becomes parent of fault span).
-	traced := otelhttp.NewTransport(faulted)
-	// Outer: metrics recording.
-	return roundTripperFunc(func(r *http.Request) (*http.Response, error) {
-		start := time.Now()
-		resp, err := traced.RoundTrip(r)
-		duration := time.Since(start).Seconds()
-
-		status := "error"
-		if resp != nil {
-			status = strconv.Itoa(resp.StatusCode)
-		}
-		target := r.URL.Host
-		if target == "" {
-			target = r.Host
-		}
-		httpClientRequestDuration.WithLabelValues(r.Method, status, target).Observe(duration)
-		httpClientRequestsTotal.WithLabelValues(r.Method, status, target).Inc()
-
-		if resp != nil {
-			if mode := resp.Header.Get("X-Atropos-Cache-Mode"); mode != "" {
-				cacheBoxHitsTotal.Inc()
-			} else if resp.Header.Get("X-Atropos-Cache-Key") != "" {
-				cacheBoxRecordsTotal.Inc()
-			}
-		}
-
-		return resp, err
-	})
-}
-
-type statusRecorder struct {
-	http.ResponseWriter
-	statusCode int
-	written    bool
-}
-
-func (r *statusRecorder) WriteHeader(code int) {
-	if !r.written {
-		r.statusCode = code
-		r.written = true
-	}
-	r.ResponseWriter.WriteHeader(code)
-}
-
-func (r *statusRecorder) Write(b []byte) (int, error) {
-	if !r.written {
-		r.statusCode = http.StatusOK
-		r.written = true
-	}
-	return r.ResponseWriter.Write(b)
-}
-
-func (r *statusRecorder) Flush() {
-	if f, ok := r.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
-}
-
-func (r *statusRecorder) Unwrap() http.ResponseWriter {
-	return r.ResponseWriter
+// egressTransport is EgressTransport with an explicit interceptor resolver —
+// the seam tests use to pin a private interceptor.
+func egressTransport(base http.RoundTripper, resolve func() *interceptor.Interceptor) http.RoundTripper {
+	return instrument.EgressTransport(base, resolve)
 }
 
 type roundTripperFunc func(*http.Request) (*http.Response, error)

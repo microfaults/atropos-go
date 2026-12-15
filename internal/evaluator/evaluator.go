@@ -4,7 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	fault "git.ucsc.edu/microfaults/atropos-go/internal/fault"
+	"github.com/microfaults/atropos-go/internal/cachebox"
+	fault "github.com/microfaults/atropos-go/internal/fault"
 )
 
 // InjectionPoint identifies where a fault check occurs.
@@ -62,7 +63,7 @@ type StartPolicy int
 
 const (
 	DeduplicateByRule StartPolicy = iota
-	DeduplicateByType // reserved, not yet implemented
+	DeduplicateByType             // reserved, not yet implemented
 	AlwaysStart
 )
 
@@ -123,12 +124,19 @@ func (a CacheBoxAction) String() string {
 // implementations must enforce this. The interceptor dispatches cache-box
 // decisions separately from fault decisions.
 type Decision struct {
-	Name        string
-	Fault       fault.Fault
-	Reason      string
-	Mode        Mode
-	CacheBox    CacheBoxAction
-	StartPolicy StartPolicy
+	Name                string
+	Fault               fault.Fault
+	Reason              string
+	Mode                Mode
+	CacheBox            CacheBoxAction
+	CacheBoxKeyStrategy string // legacy, construction-time-only hint; empty = default. Superseded by CacheBoxContext when present.
+	// CacheBoxContext, when present, is authoritative end-to-end (design
+	// doc Q3): its KeyStrategy/KeyHeaders/MissStatus take precedence over
+	// CacheBoxKeyStrategy and the CacheBox's construction-time default.
+	// Populated at rule-match time from the matched rule's compiled
+	// cache-box context (or the freeze command's, for the freeze path).
+	CacheBoxContext *cachebox.CacheBoxContext
+	StartPolicy     StartPolicy
 }
 
 // Evaluator is the rule engine contract. Must be safe for concurrent use.

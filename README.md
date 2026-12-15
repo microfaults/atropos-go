@@ -1,567 +1,461 @@
 # atropos-go
 
 <p align="center">
-  <img src="docs/assets/atropos-logo.png" alt="Atropos — Go fault-injection & observability SDK" width="520">
+  <img src="docs/assets/atropos-logo.png" alt="The Atropos logo" width="520">
 </p>
 
-<p align="center"><em>The in-process plane of faults-lab: observe, inject, and freeze services from inside.</em></p>
+atropos-go is the measurement instrument of the faults-lab system. A Go service embeds it with one call, `atropos.Serve`, and gets three things: fault injection driven by rules, OpenTelemetry traces and logs, and the cache-box, which records a service's outbound HTTP responses and later replays them so that a dependency can be frozen during an experiment phase.
 
-Go SDK for fault injection, observability instrumentation, and request correlation in distributed systems.
+The same core also runs out of process. `atroposd` (`cmd/atroposd`) is a per-pod sidecar for services that cannot embed the Go SDK, or that you want to measure without changing their code. `atropos-agent` (`cmd/atropos-agent`) is a per-node DaemonSet that runs resource faults and `tc netem` network faults on the sidecar's behalf.
 
-Atropos embeds into your services as a library. It provides OpenTelemetry instrumentation out of the box, evaluates developer-defined rules to decide when and where to inject faults, and emits rich trace data so the effects of those faults are observable. The SDK is useful for pure observability even without fault injection configured.
+## Where it fits
+
+faults-lab is five repositories under github.com/microfaults:
+
+- `atropos-go` (this one): the SDK, the sidecar and the node agent.
+- `manteion-go`: the control plane, in Go with Postgres. It holds rules and experiments and runs experiment phases.
+- `zeus-go`: the load generator. It runs k6 workflows and vegeta attacks when manteion asks.
+- `service-beds`: the measured system, a Go port of Google's Online Boutique with atropos embedded.
+- `manteion-ui`: a React operator console for manteion.
+
+zeus sends load to the bed. Every atropos instance registers with manteion and then long-polls it for its desired state: rules, active faults, the freeze delay and the replay set. manteion never pushes rules. It dials an instance's advertised address only to read status and cache-box fidelity counters.
+
+An instance with no `MANTEION_URL` runs offline. Tracing, the `/admin/*` endpoints and the cache-box endpoints all work; there is no control plane to sync with.
+
+## Status
+
+Implemented in this tree:
+
+- The `atropos.Serve` embed, `atropos.EgressTransport` for outbound HTTP, and gRPC interceptors in the `grpc` subpackage.
+- Inline faults (`latency`, `error`, `hang`), network faults (`latency`, `throttle`, `drip`, `rst`, `blackhole`, `retransmit_delay`, `packet_loss`) and resource faults (`cpu`, `memory`, `disk`, `io`). Which host can run which is in [Faults](#faults).
+- The cache-box on egress HTTP, with staged preload, per-phase fidelity counters and drain reports.
+- The desired-state protocol with manteion: long-poll, status report, replay-set pull, SSE nudge.
+- `atroposd` in explicit and transparent capture modes, and `atropos-agent` with the `burn`, `quota` and `netem` mechanisms.
+
+Not implemented:
+
+- Cache-box on ingress HTTP and on gRPC. The gRPC interceptors run fault checks only.
+- Composition rules. Every host skips them and reports them as unsupported.
+- An OPA-backed evaluator. `VISION.md` argues for one; there is no code.
+- In the sidecar and agent: IPv6 original destinations, `quota` for `io` and `disk`, IPv6 netem targets, netem ingress shaping.
+
+`VISION.md` holds the research agenda behind the cache-box. Files under `docs/plans/` are executed plans kept as history, except `docs/plans/2026-10-30-desired-state-protocol.md`, which is the SDK-manteion contract.
+
+## Requirements and import path
+
+The module targets Go 1.27 (`go 1.27.3` in `go.mod`), and the Dockerfiles under `deploy/` build with `golang:1.27-alpine`.
+
+The module path is `github.com/microfaults/atropos-go`. Require a released version (`go get github.com/microfaults/atropos-go@latest`), or point at a checkout with a `replace` directive or a `go.work` file. Versions up to `v0.1.3` were published under the old path `git.ucsc.edu/microfaults/atropos-go` and cannot be required under the new one.
 
 ```go
-// Bootstrap OTel for the entire service (replaces manual TracerProvider boilerplate).
-shutdown, _ := atropos.Init(ctx, atropos.WithServiceName("checkout"))
-defer shutdown(context.Background())
-
-// Instrument a code block with a span + fault injection check.
-ctx, span, cr, _ := atropos.SpanWithFault(ctx, "process-payment",
-    map[string]string{"tenant": "acme"},
-    attribute.String("customer_id", id),
+import (
+    "github.com/microfaults/atropos-go"
+    atroposgrpc "github.com/microfaults/atropos-go/grpc"
 )
-defer span.End()
-if cr.Handle != nil { <-cr.Handle.Done() }
 ```
 
-## Current State
+The gRPC interceptors live in their own package so that an HTTP-only service does not import `google.golang.org/grpc`.
 
-A snapshot of what's shipped on `main`. For the research vision (cache-box primitive, interventional performance attribution, policy-driven experiments), see `VISION.md`.
+## Embedding
 
-| Area | Status |
-|---|---|
-| OTel bootstrap + HTTP/gRPC middleware | Shipped |
-| Inline faults (latency, error, hang) | Shipped |
-| Network faults (TCP proxy: RST, blackhole, retransmit_delay, latency, throttle, drip) | Shipped |
-| Resource faults (CPU, I/O, disk, memory) | Shipped |
-| Cache-box (egress HTTP) — passthrough / replay / replay-with-delay | Shipped (Stage 1) |
-| `FaultAdminHandler` — `/admin/fault` runtime fault control | Shipped |
-| `CacheBoxAdminHandler` — `/admin/cachebox` stats, delay source, clear | Shipped |
-| `RulesAdminHandler` — `/admin/rules` atomic rule swap | Shipped |
-| `StaticEvaluator` with versioned atomic rule swap (`SetRules`) | Shipped |
-| Prometheus metrics for HTTP ingress/egress | Shipped |
-| SDK → manteion `Register` / `Apply` wire types | On `feat/admin-endpoints`, not yet merged |
-| `CompiledRule` decoder for manteion wire format | On `feat/admin-endpoints`, not yet merged |
-| Cache-box on ingress + gRPC | Not yet implemented |
-| OPA-backed evaluator | Not yet implemented |
-| Polyglot bindings (DeathStarBench target) | Design only (branch `chore/polyglot-bindings`) |
-
-## Architecture
-
-```
-┌──────────────────────────────────────────────────────────────┐
-│  Service code                                                │
-│                                                              │
-│   atropos.Init()          -- OTel bootstrap                  │
-│   atropos.Span()          -- always-on spans                 │
-│   atropos.SpanWithFault() -- spans + fault check             │
-│   atropos.IngressMiddleware()  -- HTTP server                │
-│   atropos.EgressTransport()    -- HTTP client (+ cache-box)  │
-│   atroposgrpc.UnaryServerInterceptor() -- gRPC               │
-│   atropos.FaultAdminHandler()     -- /admin/fault            │
-│   atropos.CacheBoxAdminHandler()  -- /admin/cachebox         │
-│   atropos.RulesAdminHandler()     -- /admin/rules            │
-│   atropos.MetricsHandler()        -- /metrics (Prometheus)   │
-│                                                              │
-├──────────────────────────────────────────────────────────────┤
-│  Interceptor layer          (internal/interceptor)           │
-│                                                              │
-│   Evaluator ─► Decision ─► Fault.Start() ─► Handle           │
-│       │            │             │                           │
-│       │       OTel span     EventAware                       │
-│       │       + labels      emitter                          │
-│       ▼                                                      │
-│   No match? ──► hook span with fault.skipped event           │
-│                                                              │
-├──────────────────────────────────────────────────────────────┤
-│  Cache-box                   (internal/cachebox)             │
-│                                                              │
-│   passthrough  ──► forward to real upstream, record          │
-│   replay       ──► serve cached response, zero upstream load │
-│   replay_delay ──► serve cached response + synthetic latency │
-│                                                              │
-│   MemStore (LRU + TTL) · Recorder (async) · DelaySource      │
-│                                                              │
-├──────────────────────────────────────────────────────────────┤
-│  Fault taxonomy             (internal/fault)                 │
-│                                                              │
-│   inline/     Latency, Error, Hang                           │
-│   network/    TCP proxy with toxics (RST, retransmit_delay,  │
-│               blackhole, drip, throttle, latency)            │
-│   resource/   CPU stress, I/O stress, Disk, Memory stress    │
-│                                                              │
-├──────────────────────────────────────────────────────────────┤
-│  Trace layer                (internal/trace)                 │
-│                                                              │
-│   OTelTracer → global TracerProvider                         │
-│   noopTracer → zero-cost when OTel is off                    │
-│   atropos.* attribute namespace                              │
-└──────────────────────────────────────────────────────────────┘
-```
-
-## Installation
-
-```bash
-go get atropos-go
-```
-
-The gRPC interceptors live in a separate subpackage so HTTP-only services never pull in `google.golang.org/grpc`:
-
-```bash
-go get atropos-go/grpc
-```
-
-## Quick Start
-
-### 1. Bootstrap OTel
+### Serve
 
 ```go
-import "atropos-go"
-
 func main() {
     ctx := context.Background()
-    shutdown, err := atropos.Init(ctx,
-        atropos.WithServiceName("frontend"),
-        atropos.WithServiceVersion("1.2.3"),
-        atropos.WithEnvironment("staging"),
-    )
-    if err != nil { log.Fatal(err) }
+
+    mux := http.NewServeMux()
+    mux.HandleFunc("GET /products", listProducts)
+
+    h, shutdown, err := atropos.Serve(ctx, atropos.Config{
+        Service: "productcatalogservice",
+        Version: "0.1.0",
+        Routes: []atropos.Route{
+            {Method: "GET", Path: "/products", Description: "List products"},
+        },
+        Handler: mux,
+    })
+    if err != nil {
+        log.Fatal(err)
+    }
     defer shutdown(ctx)
 
-    // ...
+    http.ListenAndServe(":8080", h)
 }
 ```
 
-`Init` sets up an OTLP gRPC exporter, W3C TraceContext + Baggage propagators, and a `TracerProvider`. Endpoint resolution: `WithEndpoint()` option > `OTEL_EXPORTER_OTLP_ENDPOINT` env > `COLLECTOR_SERVICE_ADDR` env > `localhost:4317`.
+`Serve` resolves the instance identity once, initialises OTel for traces and logs, builds the cache-box and its push client around one fidelity registry, composes the rule evaluator with the admin fault slot (rules from manteion always win), connects to manteion, and returns a handler. That handler serves the control surface and passes every other request through the fault and OTel middleware into `Config.Handler`. Call `Serve` once per process, before traffic flows.
 
-For tests or existing setups, bring your own provider:
+A `MANTEION_URL` that is set but unreachable within the init timeout is a startup error. `Serve` does not fall back to offline, because an instrument that looks connected and is not would corrupt an experiment.
 
-```go
-shutdown, _ := atropos.Init(ctx, atropos.WithTracerProvider(myTP))
-```
+`Config` fields. Only `Service` is required.
 
-### 2. HTTP Middleware
+| Field | Default | Purpose |
+|---|---|---|
+| `Service` | required | OTel `service.name`, manteion identity, `service` metrics label |
+| `Version` | `MANTEION_SERVICE_VERSION` | OTel `service.version` (omitted when empty) and experiment attribution. A value set here wins over the variable. |
+| `Environment` | none (`OTEL_RESOURCE_ATTRIBUTES` may supply it) | OTel `deployment.environment.name` |
+| `Routes` | none | route inventory published at registration |
+| `Handler` | nil | the service's own routes; nil serves the control surface only |
+| `ManteionURL` | `MANTEION_URL` | control-plane base URL; empty means offline |
+| `InstanceID` | `MANTEION_INSTANCE_ID`, else hostname, else `Service` | the one instance identity, used for registration, cache pushes, drain reports, the fidelity endpoint and OTel `service.instance.id` |
+| `NetworkResolver` | nil | maps a network-fault target to a (listen, upstream) pair; without it `host: proxy` network rules are skipped |
+| `TracerProvider` | exporters from the `OTEL_*` environment | bring your own provider (tests, custom OTel setups); also turns off the SDK's log exporter, sampler and resource |
+| `LoggerProvider` | nil | bring your own logs provider; honoured only together with `TracerProvider` |
+| `Logger` | stdout JSON at Info and above, teed into the OTel bridge | SDK logging. A logger you supply is used as is and bypasses the bridge. |
 
-```go
-mux := http.NewServeMux()
-mux.HandleFunc("/api/checkout", checkoutHandler)
+The returned `ShutdownFunc` closes the manteion connection, drains the recorder, flushes the last cache-push batch, then flushes spans and logs. Calling it again is a no-op that returns the first call's error.
 
-// Single middleware for both OTel request spans and fault injection.
-handler := atropos.IngressMiddleware(mux, "checkout-service")
-http.ListenAndServe(":8080", handler)
-```
+If the process environment has `ATROPOS_HOST=sidecar`, `Serve` stays passive: it traces, and it neither registers, evaluates rules nor mounts the control surface. The pod's `atroposd` owns the instrument, so a pod is never instrumented twice.
 
-For outbound calls:
+### Outbound calls
 
 ```go
 client := &http.Client{
-    Transport: atropos.EgressTransport(http.DefaultTransport),
+    Transport: atropos.EgressTransport(nil), // nil = http.DefaultTransport
 }
-resp, _ := client.Get("http://payment-service/charge")
 ```
 
-### 3. gRPC Interceptors
+`EgressTransport` composes OTel client spans, egress fault checks and cache-box record or replay. It resolves the interceptor on every round trip, so a client built before `Serve` runs still picks up what `Serve` installs.
+
+### gRPC
 
 ```go
-import atroposgrpc "atropos-go/grpc"
-
 server := grpc.NewServer(
     grpc.UnaryInterceptor(atroposgrpc.UnaryServerInterceptor(atropos.DefaultInterceptor())),
     grpc.StreamInterceptor(atroposgrpc.StreamServerInterceptor(atropos.DefaultInterceptor())),
 )
 ```
 
-### 4. Custom Spans
+`UnaryClientInterceptor` and `StreamClientInterceptor` exist as well. A gRPC service still calls `Serve`, with `Handler: nil`, and mounts the returned handler on an admin port.
 
-For pure observability (no fault check):
+### Environment read by Serve
 
-```go
-ctx, span := atropos.Span(ctx, "drain-queue",
-    attribute.Int("queue_depth", len(q)),
-    attribute.String("consumer_id", id),
-)
-defer span.End()
+| Variable | Meaning |
+|---|---|
+| `MANTEION_URL` | control-plane base URL; unset means offline |
+| `MANTEION_INSTANCE_ID` | instance identity (see `InstanceID` above) |
+| `MANTEION_ADVERTISE_ADDR` | address manteion dials to read status and fidelity. Default: the first non-loopback IPv4 address, which may not be the one manteion can reach. |
+| `MANTEION_SERVICE_VERSION` | service version when `Config.Version` is empty |
+| `MANTEION_INIT_TIMEOUT` | how long startup waits for manteion, as a Go duration; default `30s` |
+| `ATROPOS_HOST` | `sidecar` makes the embed passive |
+| `ATROPOS_POD_NAME`, `HOSTNAME` | source of OTel `k8s.pod.name`, in that order |
+| `OTEL_*`, `COLLECTOR_SERVICE_ADDR` | telemetry; see [Telemetry](#telemetry) |
 
-span.SetAttributes(attribute.Int("drained", count))
-```
+## Control surface
 
-For spans with fault injection:
+`Serve` and `atroposd` mount these paths outside the fault and OTel middleware, so a fault rule cannot delay or fail the instrument's own endpoints.
 
-```go
-ctx, span, cr, err := atropos.SpanWithFault(ctx, "process-payment",
-    map[string]string{"tenant": "acme", "region": "us-east-1"},
-    attribute.String("customer_id", id),
-)
-defer span.End()
-if cr.Handle != nil {
-    <-cr.Handle.Done() // wait for inline fault to finish
-}
-```
-
-### 5. Enable Fault Injection
-
-The SDK instruments spans by default. To activate faults, configure an evaluator:
-
-```go
-atropos.Configure(atropos.WithEvaluator(myEvaluator))
-```
-
-The `Evaluator` interface has a single method:
-
-```go
-type Evaluator interface {
-    Evaluate(ctx context.Context, req Request) *Decision
-}
-```
-
-If `Evaluate` returns nil, no fault fires. If it returns a `Decision`, the interceptor validates the fault, starts it, and records the result on the span.
-
-For testing, demos, and manteion integration, use the built-in `StaticEvaluator` with atomic rule swap:
-
-```go
-eval := atropos.NewStaticEvaluator()
-eval.SetRules([]atropos.StaticRule{{
-    Name: "slow-checkout",
-    Point: atropos.Ingress,
-    Labels: map[string]string{"http.method": "POST"},
-    Decision: atropos.Decision{ /* ... */ },
-}})
-atropos.Configure(atropos.WithEvaluator(eval))
-```
-
-### 6. Cache-Box (Egress)
-
-Cache-box is a testing primitive that "freezes" a downstream dependency by replaying recorded responses instead of forwarding to the real service. Three modes, selectable per-request via `Decision.CacheBox`:
-
-- **`CacheBoxPassthrough`** (default): forward to real upstream, record request/response pair asynchronously
-- **`CacheBoxReplay`**: serve cached response immediately; zero upstream load
-- **`CacheBoxReplayDelay`**: serve cached response after a synthetic delay (observed p50, or a fitted lognormal distribution)
-
-```go
-import "atropos-go/internal/cachebox"
-
-cb := cachebox.New(
-    cachebox.NewMemStore(cachebox.MemStoreConfig{MaxBytes: 64 << 20}),
-    cachebox.WithKeyStrategy(cachebox.KeyStrategyExact),
-    cachebox.WithDelaySource(cachebox.NewObservedDelaySource()),
-)
-atropos.Configure(atropos.WithCacheBoxCoordinator(cb))
-
-client := &http.Client{
-    Transport: atropos.EgressTransport(http.DefaultTransport),
-}
-```
-
-Response headers on replay: `X-Atropos-Cache-Key`, `X-Atropos-Cache-Mode`, `X-Atropos-Cache-Latency-Us`. Cache misses fall through to passthrough. Responses larger than `DefaultMaxBodyBytes` (1 MiB) stream through unchanged without caching.
-
-Stage 1 covers **egress HTTP only**. Ingress and gRPC are tracked in Ongoing Development.
-
-### 7. Admin Handlers
-
-Three `http.Handler` factories for runtime control. Mount on an internal admin mux, never on externally-exposed traffic.
-
-#### `FaultAdminHandler()` — `/admin/fault`
-
-Single-fault runtime control via a built-in `DemoEvaluator`. Suitable for demos and single-fault scenarios; not for rule libraries.
-
-| Method | Body | Response |
+| Path | Methods | Purpose |
 |---|---|---|
-| `GET` | — | 200 `{"active": bool, "fault": {...}}` |
-| `POST` | fault request JSON | 201 `{"active": true, "fault": {...}}` |
-| `DELETE` | — | 200 `{"active": false}` |
+| `/metrics` | GET | Prometheus metrics |
+| `/atropos/health` | GET | connectivity, rule version and count, host, capture mode; `503` when disconnected |
+| `/admin/fault`, `/admin/fault/{id}` | GET, POST, DELETE | arm, inspect and clear admin fault slots |
+| `/admin/rules` | GET, POST | inspect or replace the compiled rule set |
+| `/admin/cachebox`, `/admin/cachebox/delay` | GET, POST, DELETE | cache-box stats, freeze delay, clear |
+| `/cachebox/preload/{begin,chunk,commit,abort}` | POST | staged replay-set preload |
+| `/cachebox/fidelity` | GET | per-phase fidelity counters (`experiment_id`, `phase_id` query parameters) |
 
-POST body fields by `type`:
+`docs/swagger.yaml` and `docs/swagger.json` are the generated OpenAPI description of these handlers.
 
-| `type` | Required | Optional | Defaults |
-|---|---|---|---|
-| `latency` | `delay` (e.g. `"500ms"`) | `jitter` (duration) | — |
-| `error`   | — | `status_code` (int), `message` (string) | 500, `"injected fault"` |
-| `hang`    | `duration` | — | — |
-
-```go
-mux.Handle("/admin/fault", atropos.FaultAdminHandler())
-```
+Rules normally arrive from manteion. For local work the same surface does everything by hand:
 
 ```bash
-curl -X POST localhost:8080/admin/fault -d '{"type":"latency","delay":"500ms"}'
+# arm one admin fault
+curl -X POST localhost:8080/admin/fault \
+  -d '{"category":"inline","fault_type":"latency","params":{"delay":"500ms"}}'
 curl localhost:8080/admin/fault
-curl -X DELETE localhost:8080/admin/fault
+curl -X DELETE localhost:8080/admin/fault          # clear all
+curl -X DELETE localhost:8080/admin/fault/{id}     # clear one slot
+
+# inspect or replace the rule set (a JSON array of CompiledRule)
+curl localhost:8080/admin/rules
+curl -X POST localhost:8080/admin/rules -d @rules.json
+
+# cache-box stats, freeze delay, clear
+curl localhost:8080/admin/cachebox
+curl -X POST localhost:8080/admin/cachebox/delay -d '{"mu":8.5,"sigma":0.3,"seed":42}'
+curl -X DELETE localhost:8080/admin/cachebox
+
+curl localhost:8080/atropos/health
+curl localhost:8080/metrics
 ```
 
-#### `CacheBoxAdminHandler(cb)` — `/admin/cachebox`
+`POST /admin/fault` takes `category` (default `inline`), `fault_type`, `params`, and optionally `duration_ms`, `ramp_up_ms`, `ramp_down_ms` and a `network` envelope. A fault that decodes but could never start (a latency with neither delay nor jitter, or ramps that do not fit the duration) is refused with `400` and arms nothing. So is a fault this host cannot execute.
 
-Runtime cache-box control: read stats, replace the delay source with a fitted lognormal distribution, or clear the store.
+The admin slot is evaluated after the rule set, so an armed admin fault cannot shadow the rules of a running experiment.
 
-| Method | Path | Body | Response |
-|---|---|---|---|
-| `GET` | `/admin/cachebox` | — | 200 `Stats` JSON |
-| `POST` | `/admin/cachebox/delay` | `{"mu":float, "sigma":float, "seed"?:uint64}` | 204 |
-| `DELETE` | `/admin/cachebox` | — | 204 (store cleared; lifetime counters preserved) |
+`POST /admin/rules` replaces the installed rule set through the same apply path the manteion sync uses, scoped to rules. A rule this host cannot execute is skipped and the answer is still `204`. A rule that does not decode is skipped too, and the answer is `422` naming it; the set that replaced the installed one is the pushed set less the skipped rules.
 
-```go
-mux.Handle("/admin/cachebox", atropos.CacheBoxAdminHandler(cb))
-mux.Handle("/admin/cachebox/", atropos.CacheBoxAdminHandler(cb))
-```
+Both write endpoints are short-lived overrides while the instance is connected. A pushed rule set clears the ETag the instance holds, so the next poll, at most one 30 s hold later, re-applies manteion's desired state. An admin slot is dropped by the next `200` desired-state document that does not name it, or by the fault watchdog after 90 s with default settings. A manual test against a connected instance therefore appears not to stick. Offline, slots persist until deleted and a pushed rule set holds until the next push.
 
-#### `RulesAdminHandler(eval)` — `/admin/rules`
+## Faults
 
-Runtime rule-set management backed by a `StaticEvaluator`. POST atomically replaces the entire rule list.
+A rule names a category, a fault type and parameters. The parameter structs in the `faultparams` package are both the decode contract here and the validation schema manteion imports.
 
-| Method | Body | Response |
+| Category | Types | Runs on |
 |---|---|---|
-| `GET` | — | 200 `[]StaticRule` JSON |
-| `POST` | `[]StaticRule` JSON | 204 |
+| `inline` | `latency` (`delay`, optional `jitter`), `error` (`status_code` default 500, `message` default `"injected fault"`), `hang` (`duration`) | every host |
+| `network`, `host: proxy` | `latency`, `throttle`, `drip`, `rst`, `blackhole`, `retransmit_delay` through a TCP proxy | the in-process host, when `Config.NetworkResolver` is set |
+| `network`, `host: inline` | the same toxics, applied to the sidecar's own upstream connections | `atroposd` |
+| `network`, netem | `packet_loss`, and `latency` with `mechanism: netem` | `atroposd` whose node agent lists `netem` |
+| `resource` | `cpu`, `memory`, `disk`, `io` with `mechanism: burn` (the default) | in-process natively; `atroposd` through the node agent |
+| `resource`, `mechanism: quota` | `cpu`, `memory` | `atroposd` through the node agent |
 
-```go
-eval := atropos.NewStaticEvaluator()
-atropos.Configure(atropos.WithEvaluator(eval))
-mux.Handle("/admin/rules", atropos.RulesAdminHandler(eval))
+A rule the host cannot execute is skipped on its own; the rest of the set applies. The skip is logged, counted in `atropos_rules_unsupported_total{category}` (compositions under `category="composition"`) and reported to manteion under `unsupported`. A rule that cannot be decoded is skipped, logged and reported under `errors`, and is not counted.
+
+## Cache-box
+
+The cache-box freezes a downstream dependency by replaying recorded responses in place of calls to the real service. The mode comes from the cache-box rule manteion synthesizes for the active experiment phase:
+
+- `passthrough`: forward to the real upstream and record the request and response asynchronously, under the key strategy the rule names.
+- `replay`: serve from the installed replay set. A miss is a counted synthetic `503` and never a live call. Failing closed is what makes a frozen phase trustworthy.
+- `replay_with_delay`: replay plus a synthetic delay, either drawn from a lognormal fitted by manteion (`freeze_cfg` in the desired state) or the latency observed at record time.
+
+The store is split so that recording cannot evict replay data. An immutable `ReplaySet`, swapped atomically and installed only by a preload commit, serves replays. A bounded `RecordBuffer` absorbs recording. Replay lookups are scoped to the rule's `(experiment_id, phase_id)`; a hit against another phase's set fails closed and is counted. Every drop (recorder backpressure, an oversize response, a failed push) increments a per-phase fidelity counter. When a recording rule leaves the rule set, the instance flushes and sends manteion a drain report, so recording completeness is checked against what manteion received.
+
+Replayed responses carry `X-Atropos-Cache-Key`, `X-Atropos-Cache-Mode` and `X-Atropos-Cache-Latency-Us`; a fail-closed miss carries `X-Atropos-Cache-Miss`. A response larger than 1 MiB streams through unchanged and is counted as a drop under a recording rule.
+
+The cache-box covers egress HTTP only.
+
+## Telemetry
+
+Telemetry follows the standard OTel environment.
+
+Exporters come from the contrib `autoexport` package: `OTEL_TRACES_EXPORTER` and `OTEL_LOGS_EXPORTER` (`otlp` by default, `console`, `none`) and, for `otlp`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_PROTOCOL` (`grpc` or `http/protobuf`) and the other `OTEL_EXPORTER_OTLP_*` variables. `COLLECTOR_SERVICE_ADDR`, and a schemeless `OTEL_EXPORTER_OTLP_ENDPOINT` such as `otel-collector:4317`, mean a gRPC collector unless `OTEL_EXPORTER_OTLP_PROTOCOL` names another protocol. An endpoint that is already a URL is used as it is. With no endpoint configured the OTel default applies, which is http/protobuf to `localhost:4318`, so a bare local run against a gRPC-only collector needs `OTEL_EXPORTER_OTLP_PROTOCOL=grpc`. A malformed `OTEL_*` value fails startup.
+
+The sampler comes from `OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG`. The default is `parentbased_always_on`, so an incoming `traceparent` whose sampled flag is off suppresses that request's spans. Set `OTEL_TRACES_SAMPLER=always_on` to trace every request whatever the caller decided.
+
+The resource on every span and log record carries `service.name` (`Config.Service`), `service.instance.id` (the registration identity, so spans and logs join manteion's instance rows), `service.version` and `deployment.environment.name` when set, `k8s.pod.name` from `ATROPOS_POD_NAME` or else `HOSTNAME`, and `atropos.host` (`in-process` or `sidecar`). These are merged over `OTEL_RESOURCE_ATTRIBUTES`.
+
+Propagators are W3C TraceContext and W3C Baggage. The SDK never drops a baggage member: every member a request arrived with is forwarded on its outbound calls.
+
+The ingress server span takes the name otelhttp gives it. When `Config.Handler` is an `http.ServeMux`, the span is named `METHOD /route` (`GET /product/{id}`) after the pattern that matched, and `http.route` holds the route. Any other handler gets the method alone and no `http.route`; so does the `atroposd` ingress listener, which is a reverse proxy.
+
+Logs are a signal. The default `Config.Logger` writes JSON lines to stdout at Info and above and tees every record, Debug included, into the OTel slog bridge, so the SDK's `*Context` log calls carry the request's `trace_id` and `span_id`. `OTEL_LOGS_EXPORTER=none` turns the export off and leaves stdout.
+
+`OTEL_CONFIG_FILE` switches to the OpenTelemetry declarative configuration file (format `1.0-rc.2`). The file then owns exporters, sampler and resource, and the `OTEL_*` exporter variables are ignored. The SDK adds nothing to the file's resource, so `service.name`, `service.instance.id` and the rest are present only if the file sets them. Its `propagator` and `meter_provider` sections are ignored with a WARN: the propagators above stay, and metrics stay on client_golang and `/metrics`. `OTEL_EXPERIMENTAL_CONFIG_FILE` is rejected.
+
+With a `TracerProvider` of your own, the SDK builds no exporter for traces or logs, applies no sampler or resource and reads no `OTEL_CONFIG_FILE`. Only the propagators are still installed, and shutting the providers down is the host's job.
+
+### Decision events
+
+Every decision the interceptor applies is one `atropos.decision` log event at INFO, emitted through the OTel Logs API on the global logger provider (scope `github.com/microfaults/atropos-go/decision`, so it does not pass through `Config.Logger`) with the context of the request it applied to. The record therefore carries that request's `trace_id` and `span_id`.
+
+`atropos.action` says what was decided: `fault.start`, `fault.join` (a request joined a running background fault) or `cachebox.<action>` with `passthrough`, `replay` or `replay_with_delay`. The other attributes are `atropos.rule.name`, `atropos.reason`, `atropos.fault.id` (the run id; empty for a cache-box action), `atropos.injection_point`, `atropos.experiment.id` and `atropos.phase.id` (from the matched rule's cache-box context, else from the request's experiment baggage), and `atropos.recent.trace_ids`: up to 16 distinct trace ids among the last 256 sampled requests the interceptor evaluated, newest first.
+
+No event is emitted for a sidecar's eager re-arm of a running fault, for a fault that fails to start, or for decisions the control plane makes outside a request (a rule set or fault slot applied from manteion or `/admin/*`).
+
+### Correlation
+
+Every fault run started through the interceptor has an id, `atropos.fault.id`, on its fault span and on the span of each request that started or joined it. A background fault span links the request that triggered it (`atropos.link.kind=trigger`) and up to 16 of the last sampled requests the interceptor saw before it (`recent`, newest first). An eagerly armed fault has only `recent` links. A request that joins a running background fault carries the run id, links the fault span (`fault`) when that span is sampled, and is counted on it as `atropos.fault.joined`. The TraceQL query `{ span.atropos.fault.id = "<id>" }` returns the requests that met a given fault.
+
+Once a cache-box decision whose context names an experiment applies to an outbound HTTP call, the SDK adds the baggage members `atropos.experiment_id` and `atropos.phase_id` to that call, and from there they travel on every further hop. They ride on the call whatever its destination, third-party APIs included. They are opaque ids; strip them at an egress gateway if that matters.
+
+Spans, logs, decision events and metric exemplars join on `trace_id`. A `Config.Logger` the host brings bypasses the bridge, so its lines do not join.
+
+### Metrics
+
+`GET /metrics` exposes:
+
+| Series | Labels |
+|---|---|
+| `http_server_requests_total`, `http_server_request_duration_seconds` | `method`, `status_code`, `service` |
+| `http_client_requests_total`, `http_client_request_duration_seconds` | `method`, `status_code`, `target` |
+| `atropos_cachebox_hits_total`, `atropos_cachebox_misses_total`, `atropos_cachebox_records_total` | `service` |
+| `atropos_fault_injections_total` | `fault_type`, `injection_point`, `service` |
+| `atropos_rules_unsupported_total` | `category`, `service` |
+| `atropos_sync_generation` (the generation held) | `service` |
+| `atropos_replay_set_state` (1 for the current pull state) | `state`, `service` |
+| `atropos_proxy_overhead_seconds`, `atropos_proxy_inflight` (`atroposd` only) | `point` |
+
+The request-duration histograms and the fault and cache-box counters carry `trace_id` and `span_id` exemplars of the sampled span they were recorded under. `/metrics` negotiates OpenMetrics: a scrape that sends `Accept: application/openmetrics-text` gets the exemplars, and other scrapes get the classic text format without them. Before `Serve` runs, the baseline interceptor labels its counters `service=""`.
+
+The Grafana dashboards in `service-beds` query these names, so renaming a series breaks a dashboard without any error here.
+
+## atroposd
+
+`atroposd` hosts the same instrument core as `Serve`, one sidecar per pod. It registers with manteion as one instance, mounts the control surface on its own port (`:16020`), and puts listeners around the app.
+
+In explicit capture mode, the default, the app dials a sidecar port in place of each dependency. The sidecar rewrites `Host` to the real upstream and forwards through the same `EgressTransport` composition, so cache keys, `X-Atropos-*` headers, fail-closed replay and metrics match the in-process host. An optional ingress listener wraps a reverse proxy to the app in the ingress composition.
+
+```bash
+ATROPOS_SERVICE=recommendationservice \
+MANTEION_URL=http://manteion:8080 \
+ATROPOSD_EGRESS=":19090=productcatalogservice:3550" \
+atroposd
+# the app then uses PRODUCT_CATALOG_SERVICE_ADDR=127.0.0.1:19090
 ```
 
-### 8. Prometheus Metrics
+The same configuration as YAML, read with `-config` (or from `ATROPOSD_CONFIG`, or from `/etc/atropos/atroposd.yaml` when that file exists). The environment overrides the file. `atroposd -print-config` prints the effective configuration and exits.
 
-```go
-mux.Handle("/metrics", atropos.MetricsHandler())
+```yaml
+service: recommendationservice
+manteion_url: http://manteion:8080
+control_listen: ":16020"
+egress:
+  - listen: ":19090"
+    upstream: productcatalogservice:3550
+ingress_listen: ":16006"          # optional
+inbound_upstream: 127.0.0.1:8080
+routes:
+  - {method: GET, path: /recommendations}
 ```
 
-Exposes `http_server_requests_total`, `http_server_request_duration_seconds`, `http_client_requests_total`, `http_client_request_duration_seconds` — each labeled by method, path, status, and service.
+| Variable | YAML key | Default |
+|---|---|---|
+| `ATROPOS_SERVICE` | `service` | required |
+| `MANTEION_URL` | `manteion_url` | none (offline) |
+| `MANTEION_SERVICE_VERSION` | `version` | none |
+| `MANTEION_INSTANCE_ID` | `instance_id` | hostname, else service |
+| `MANTEION_ADVERTISE_ADDR` | `advertise_addr` | first non-loopback IPv4 plus the control port |
+| `ATROPOSD_CONTROL_ADDR` | `control_listen` | `:16020` |
+| `ATROPOSD_CAPTURE` | `capture` | `explicit` |
+| `ATROPOSD_EGRESS` | `egress` | none; comma-separated `listen=upstream` pairs |
+| `ATROPOSD_INGRESS_ADDR` | `ingress_listen` | none; `:16006` in transparent mode when inbound ports are set |
+| `ATROPOSD_INBOUND_UPSTREAM` | `inbound_upstream` | `127.0.0.1:8080` |
+| `ATROPOSD_EGRESS_ADDR` | `egress_listen` | `:16001` (transparent mode) |
+| `ATROPOSD_INBOUND_PORTS` | `inbound_ports` | none |
+| `ATROPOSD_RAW_TCP_PORTS` | `raw_tcp_ports` | none |
+| `ATROPOSD_APP_HOST` | `app_host` | `127.0.0.1` (transparent mode) |
+| `ATROPOSD_CAPTURE_MARKER` | `capture_marker` | `/var/run/atropos/capture.ok` (transparent mode) |
+| `ATROPOSD_AGENT_SOCKET` | `agent_socket` | `/var/run/atropos/agent.sock` |
+| `ATROPOSD_APP_CONTAINER` | `app_container` | `server` |
+| `ATROPOS_POD_UID` | `pod_uid` | none; set it from the downward API |
 
-## Design Decisions
+Two behaviours differ from the in-process host. Network faults with `network.host: inline` run as armed policies on the sidecar's upstream calls: stream toxics shape request or response bytes, and `rst` and `blackhole` are reproduced on the app-facing connection, so the app sees a reset or a hang and no `502`. Background faults arm when their rule applies, except Transient rules; the in-process host arms on the first matching request.
 
-### Always-on spans
+### Transparent capture
 
-Hook points (`Span`, `SpanWithFault`, middleware) always create OTel spans regardless of whether a fault fires. This gives continuous trace coverage during normal operation and makes the SDK useful for pure observability. When a fault does fire, its span nests as a child of the hook span, preserving parent-child relationships.
+`ATROPOSD_CAPTURE=transparent` removes the per-dependency ports. The `atropos-init` container (`NET_ADMIN`, see `deploy/sidecar/init.sh`) installs iptables REDIRECT rules that send the app's outbound TCP to the sidecar's egress port and the declared `ATROPOSD_INBOUND_PORTS` to its ingress port, excluding the sidecar's own uid, loopback and the OTel collector ports. The sidecar recovers each connection's original destination with `SO_ORIGINAL_DST`, keeps the app's `Host` header as the cache key's host, dials the original destination, and relays `ATROPOSD_RAW_TCP_PORTS` (redis, kafka, postgres) at L4 with armed toxics applied.
 
-When no fault fires, a `fault.skipped` event is recorded on the hook span. When a fault fires, a `fault.injected` event is recorded instead. This makes it trivial to query for "all requests that were affected by faults" in your trace backend.
+The sidecar refuses to start, and so to register, unless the init container's capture marker exists. The app container carries `ATROPOS_HOST=sidecar` so an embedded `Serve` stays passive.
 
-### Events over spans for network and resource faults
+`deploy/sidecar/` holds the Dockerfiles, the init script and a kustomize patch for one boutique service; its README has the build commands and the node checks.
 
-Network faults operate at the TCP level (proxy, RST, blackhole, retransmit_delay). Creating child spans per-connection when the connection itself might be reset or blackholed produces misleading trace data: a span implies a successful lifecycle, but these faults deliberately break that assumption.
+## atropos-agent
 
-Instead, network and resource faults implement the `EventAware` interface. The interceptor injects an event emitter before starting the fault, and the fault emits timestamped events on the parent `fault.inject` span at key moments:
+Resource faults never run inside the sidecar. A per-node `atropos-agent`, a privileged DaemonSet with `hostPID` and the host cgroup filesystem mounted (`deploy/agent/`), runs them inside the app container's cgroup. It listens on a Unix socket that sidecars mount and refuses any request for a pod other than the caller's, which it identifies from the socket peer.
 
-**Network events:** `conn.accepted`, `toxic.hijack`, `upstream.dial`, `conn.error`, `conn.closed`
-**Resource events:** `ramp_up.start`, `ramp_up.complete`, `sustain.start`, `ramp_down.start`, `ramp_down.complete`
+When the socket answers at sidecar start, the sidecar advertises the `resource` capability and delegates every resource rule for `ATROPOSD_APP_CONTAINER` of its pod. Two mechanisms exist:
 
-This gives precise timing correlation without implying a "successful" span lifecycle for something that is by definition breaking.
+- `burn` (the default) re-executes the in-process stress code as a child placed in the target cgroup before it starts, sized by the target's own limits.
+- `quota` lowers the target's `cpu.max` (cpu) or `memory.high` (memory) by `target_load` of its capacity. The change is journaled before it is written and restored on stop, when the sidecar disconnects, and at agent boot.
 
-### Fault lifecycle: linear ramp phases
+A fault lives as long as the sidecar's streaming request to the agent, and its result lands on the sidecar's fault span.
 
-All faults share a base `FaultConfig` with `Duration`, `RampUp`, and `RampDown`. Resource faults (CPU, I/O, memory, disk) linearly scale intensity during ramp phases. This models real-world degradation patterns better than instant on/off, and lets you observe how services behave under gradually increasing pressure.
+### Netem
 
-### Label threading
+The sidecar asks the agent `GET /v1/capabilities` at start. The agent lists `netem` only when `tc` and `nsenter` are on its PATH; an older agent that answers `404` offers `burn` and `quota` only. When `netem` is listed, the sidecar advertises that capability and routes `network/packet_loss` and `network/latency` with `mechanism: netem` to the agent.
 
-Labels passed to `SpanWithFault` or extracted by middleware (`http.method`, `grpc.method`, etc.) serve two purposes:
+The agent applies `tc netem` inside the pod's network namespace, on its egress interface. With a `network.target` it installs a `prio` root with the netem qdisc on band 4 and one `u32` filter per IPv4 address the target resolves to (plus the port when the target names one), so other traffic is untouched. With no target, the netem qdisc is the root and shapes all of the pod's egress, including the sidecar's own control-plane and OTel traffic.
 
-1. **Evaluator matching:** The rule engine matches predicates against labels to decide if a fault should fire.
-2. **Span attributes:** The same labels are recorded as span attributes so they appear in your trace backend.
+Limits: netem shapes egress only. A pod network namespace carries one netem fault at a time, and a second one gets `409` from the agent. A `hostNetwork` pod is refused with `400`. Netem faults take no ramps. `network.scope` multiplies `loss` and must lie in (0,1], with 0 read as 1; netem latency needs scope 1.
 
-This avoids the common gap where rules match on context that never shows up in traces.
+The agent journals each netem fault before its first `tc` command and removes it on stop, when the sidecar disconnects, at agent shutdown and at agent boot. `deploy/agent/README.md` has the k3s verification steps.
 
-### Injection point taxonomy
+## Manteion protocol
 
-Faults can fire at four points:
+The contract is `docs/plans/2026-10-30-desired-state-protocol.md`. In outline, the instance registers with `POST /api/v1/sdk/register`; the answer is the materialized desired state and is applied before the first poll. The loop then keeps the instance on it.
 
-| Point | Where | Example |
-|-------|-------|---------|
-| **Ingress** | Inbound request hitting the service | HTTP middleware, gRPC server interceptor |
-| **Egress** | Outbound call to a dependency | HTTP transport, gRPC client interceptor |
-| **Transient** | After request completion (side effects) | Background jobs, queue consumers |
-| **Custom** | Developer-annotated code block | `SpanWithFault("process-payment", ...)` |
+Long-poll. `GET /api/v1/sdk/rules?...&version=<generation held>&wait=30` with `If-None-Match: "<etag held>"`. For a current instance manteion holds the request until the generation changes or 30 s pass. A matching ETag with any other `version` is answered `304` at once. The ETag is the document's content hash and opaque to the SDK; the generation travels in `X-Atropos-Generation` and in the body's `version`.
 
-### Execution modes
+`200`. The body is the full desired state (`RuleSync`: `rules`, `active_faults`, `freeze_cfg`, `replay_set`). An empty rule set is authoritative: rules are cleared and running background faults stopped. So is an empty `active_faults`, and an absent `freeze_cfg` or `replay_set` clears the delay source or the installed replay set. After applying, the instance reports with `POST /api/v1/sdk/status` and polls again at once. The SDK reads at most 1 MiB of a desired-state body.
 
-Faults run in one of two modes:
+`304`. The document is unchanged. The instance adopts the generation in `X-Atropos-Generation` and applies nothing.
 
-- **Inline:** Blocks the request until the fault completes. Used for latency, error, and hang faults where the caller should experience the delay.
-- **Background:** Runs independently of the request lifecycle. Used for resource faults (CPU, I/O, memory, disk) and network proxies that outlive individual requests.
+Status report. A full snapshot of what the instance holds: applied generation, ETag, `unsupported` rules, `errors`, and the desired replay set with its pull state (`fetching`, `committed` or `failed`). It goes out after every apply and on every replay-set transition. A report that fails to send is re-sent before the next poll and by its own retry (2 s, doubling up to the poll wait).
 
-### Cache-box never blocks the hot path
+Cadence. Registration advertises `poll_interval_ms = max(poll interval, hold)`, which is 30 s with the defaults of a 10 s interval and a 30 s hold. A failed poll keeps the stale state and backs off, 60 s at most. The sixth consecutive failure re-registers once, and the first poll that succeeds after failures drops the held generation and ETag and re-registers, so the instance converges on a full document through the register answer. A poll or status report answered `404` means manteion no longer knows the instance; it registers again at once. The SSE `rules_changed` nudge on `GET /api/v1/sdk/events` ends any wait between polls early.
 
-The cache-box recorder uses a bounded channel with an async drain goroutine. When the channel is full (e.g., a burst of unique requests faster than the recorder can persist), new entries are dropped rather than blocking the request path. Replay reads are O(1) against the in-memory LRU. Oversized responses (> 1 MiB) stream through unchanged via `io.MultiReader` without caching.
+Watchdog. A fault slot that stays unconfirmed for `max(3·max(interval, hold), 30 s)`, 90 s by default, is dropped. A `200` that names the slot, or a `304` for a document that did, re-confirms it. An `/admin/fault` slot is never confirmed.
 
-### gRPC in a separate subpackage
+Freeze. `freeze_cfg.context` scopes the delay source to its `(experiment_id, phase_id)`; replays under another pair keep the entry's observed latency. A `200` whose `freeze_cfg` names the source already installed (same `mu`, `sigma`, `seed` and scope) keeps it, so its sample sequence continues across the documents of a frozen phase.
 
-The `grpc/` subpackage avoids forcing a `google.golang.org/grpc` dependency on HTTP-only services. Import `atropos-go/grpc` only when you need gRPC interceptors.
+### Record, drain, pull, replay
 
-## Fault Types
+1. Record. With a passthrough rule active, entries land in the `RecordBuffer` and stream to manteion (`POST /api/v1/cache/ingest`) in batches. Each batch carries a `batch_seq` that is monotonic over the instance's lifetime and the instance's `epoch` (its start time in unix nanoseconds), so manteion can deduplicate on `(experiment, phase, instance, epoch, batch_seq)` across restarts. A `409 phase_not_recording` answer is terminal: the batch is dropped without a retry, so records flushed after a recording phase stops are lost.
+2. Drain. When the rule leaves the rule set, the drain tracker flushes the recorder, settles in-flight batches, then posts a per-pair drain report (recorded, pushed, dropped) to `/api/v1/sdk/cachebox/drain`.
+3. Pull. For the isolation phase the desired state carries a `replay_set`: artifact `id`, the `(experiment_id, phase_id)` pair it is installed under, entry `count`, `sha256`, `size_bytes` and `url`. When the `id` differs from the committed one, the instance fetches `GET /api/v1/cache/artifacts/{id}` (NDJSON, one entry per line) in `Range` chunks of at most 4 MiB. A chunk whose request cannot be built or sent, or is answered 5xx, 408 or 429, is retried from the same offset, five requests per chunk at most. The entries are staged through the preload path and committed only when the entry count and the checksum match, which installs the `ReplaySet` atomically. A mismatch or a fetch failure leaves the prior set untouched and reports `failed`. A failed pull is retried on the instance's own timer while the set stays desired (5 s, doubling up to 60 s, each wait spread by ±20 %). A newer `id` supersedes a fetch in flight.
+4. Replay. The synthesized replay rule and the delay source freeze the service. Misses fail closed and are counted. manteion reads `GET /cachebox/fidelity?experiment_id=&phase_id=` at phase end for the verdict.
 
-### Inline
+`POST /cachebox/preload/*` and `POST /admin/cachebox/delay` stay mounted for manual use. A delay source pushed by hand lasts until the next `200` without `freeze_cfg`.
 
-| Type | Behavior |
-|------|----------|
-| **Latency** | Sleeps for configured duration with optional jitter |
-| **Error** | Returns immediately with configured HTTP status code and message |
-| **Hang** | Blocks until context cancellation or duration expires (application-level blackhole) |
+## Build and test
 
-### Network (TCP Proxy)
+```bash
+gofmt -l .                      # prints nothing when the tree is formatted
+go vet ./...
+go build ./...                  # also: make build
+go test -count=1 ./...          # make test runs go test ./...
+go test -race -count=1 ./...
+```
 
-The network proxy sits between client and upstream, applying toxic effects to the TCP stream:
+`make openapi` regenerates `docs/swagger.yaml` and `docs/swagger.json` from the handler annotations; `make openapi-check` regenerates and fails if the result differs from what is committed. Both need `swag` v2.0.0-rc6 built with Go 1.27 (`go install github.com/swaggo/swag/v2/cmd/swag@v2.0.0-rc6`) and python3 with PyYAML. A handler change needs the regenerated spec in the same commit; `docs/openapi-conventions.md` has the annotation rules.
 
-| Toxic | Effect |
-|-------|--------|
-| **Blackhole** | Accepts connections, never responds |
-| **RST** | Sends TCP reset |
-| **RetransmitDelay** | Per-chunk stochastic delay simulating TCP retransmit on perceived loss (does not actually drop bytes — that requires kernel-level `tc netem`) |
-| **Latency** | Adds stream-level delay |
-| **Throttle** | Rate-limits to configured bytes/sec |
-| **Drip** | Writes data in tiny chunks with pauses |
+Images:
 
-### Resource
+```bash
+docker build -f deploy/sidecar/Dockerfile      -t atroposd:dev .
+docker build -f deploy/sidecar/Dockerfile.init -t atropos-init:dev deploy/sidecar
+```
 
-| Type | Mechanism |
-|------|-----------|
-| **CPU** | Duty-cycle spinning across goroutines pinned to OS threads. Detects CPU quota from cgroup (Docker/k8s) or `runtime.NumCPU()`. Maps to iBench SoI11/12/15 (integer, FP, vector pressure). |
-| **I/O** | Creates random files and reads them at controlled rate using a shared token bucket. |
-| **Memory** | RAM hogger that allocates and touches pages to exert real memory pressure. Ramp phases scale the allocation curve. |
-| **Disk** | Controlled disk-fill and I/O-rate faults targeting a working directory. |
+`deploy/agent/README.md` covers the agent image and DaemonSet.
 
-All four support linear ramp-up and ramp-down phases.
-
-### Cache-box (testing primitive, not a failure mode)
-
-| Mode | Effect |
-|------|--------|
-| **Passthrough** | Normal operation; records request/response pairs for later replay |
-| **Replay** | Serves cached response; zero upstream CPU, zero queueing |
-| **Replay-with-delay** | Serves cached response after synthetic latency (observed or fitted distribution) |
-
-See `VISION.md` for the full cache-box experimental methodology.
-
-## Attribute Namespace
-
-All attributes are prefixed with `atropos.` for clean coexistence with standard OTel semantic conventions. Constants live in `internal/trace/attrs.go`.
-
-| Prefix | Attributes |
-|--------|------------|
-| `atropos.fault.*` | type, injection_point, reason, duration_ms, actual_duration, detail |
-| `atropos.hook.*` | name |
-| `atropos.http.*` | method, path, host, user_agent |
-| `atropos.grpc.*` | method, user_agent |
-| `atropos.net.*` | conn.id, conn.remote_addr, conn.affected, upstream.addr, dial_duration_ms, bytes_up, bytes_down |
-| `atropos.resource.*` | target_load, target_rate, ramp_up_ms, ramp_down_ms |
-| `atropos.cachebox.*` | key, mode, hit, observed_latency_us, synthetic_latency_us, oversize |
-
-## Init Options
-
-| Option | Default | Description |
-|--------|---------|-------------|
-| `WithServiceName(name)` | `"unknown"` | `service.name` resource attribute |
-| `WithServiceVersion(v)` | `""` | `service.version` resource attribute |
-| `WithEnvironment(env)` | `"development"` | `deployment.environment` resource attribute |
-| `WithEndpoint(addr)` | `localhost:4317` | OTLP collector address |
-| `WithInsecure(bool)` | `true` | Use plaintext gRPC (disable TLS) |
-| `WithSampler(s)` | `AlwaysSample` | Custom `sdktrace.Sampler` |
-| `WithTracerProvider(tp)` | builds one | Bring your own `TracerProvider` |
-
-## Configure Options
-
-Wire up the package-level default interceptor via `atropos.Configure(opts ...ConfigureOption)`:
-
-| Option | Purpose |
-|--------|---------|
-| `WithEvaluator(e Evaluator)` | Attach a rule-matching evaluator to drive fault decisions |
-| `WithCacheBoxCoordinator(cb *cachebox.CacheBox)` | Enable egress cache-box (passthrough/replay/replay-with-delay) |
-
-Call `Configure` after `Init` and before serving traffic. Each option replaces its slot; missing options keep their existing wiring.
-
----
-
-## Ongoing Development
-
-Active work in flight. Branches are called out where relevant.
-
-### SDK ↔ manteion wire protocol (on `feat/admin-endpoints`, not yet merged)
-
-The next merge brings the SDK-side of the manteion integration:
-
-- `RegisterRequest` / `RegisterResponse` wire types for SDK startup registration
-- `Register(ctx, url)` — `POST /api/v1/sdk/register` against the manteion control plane
-- `Apply(resp *RegisterResponse)` — install intent state (active fault, compiled rules, cache-box config) returned by manteion
-- `CompiledRule` / `CompiledComposition` / `CompiledFault` decoders for manteion's wire format (inline, network, resource categories — all six toxic types, all four resource types)
-- `FaultRegistry` in the interceptor with dedup-by-rule + graceful shutdown so multiple overlapping rules don't start duplicate background faults
-- `StartPolicy` on `Decision` so non-inline faults can force Background execution cleanly
-
-Already exposed on main: `RulesAdminHandler` (manteion can push rules via HTTP right now), `CacheBoxAdminHandler` (manteion can swap the delay source with a fitted lognormal). The missing pieces above are for the SDK-initiated path (SDK registers with manteion on startup, pulls rules via register response) rather than the manteion-initiated push path that already works.
-
-### Cache-box Stage 2 and 3
-
-**Stage 2** — extend the modal dispatch to ingress HTTP and gRPC. The `Decision.CacheBox` field, key strategies, store, and recorder are already protocol-agnostic — only the middleware/interceptor glue is missing.
-
-**Stage 3** — wire the recorder's `PushFunc` hook so that:
-- Cached entries flow from the SDK to manteion asynchronously (for cross-pod replay consistency)
-- Fitted distribution parameters (lognormal mu/sigma) flow from manteion back to the SDK, replacing the in-process observed-delay source with a statistical one — the `POST /admin/cachebox/delay` endpoint is already shipped; manteion just needs to call it.
-
-### Polyglot bindings for DeathStarBench
-
-Branch: `chore/polyglot-bindings`. Design doc: `docs/plans/2026-04-19-polyglot-bindings.md`.
-
-DeathStarBench has 10 languages but only 3 RPC protocols (Thrift, gRPC, HTTP). The plan is a protocol-aware sidecar proxy (`atropos-proxy` binary reusing this codebase) that target services talk to via `localhost:PROXY_PORT`. One implementation per protocol covers every language — no per-language SDK port required for the baseline case.
-
----
-
-## Not Yet Implemented
-
-Features in scope for the research agenda (`VISION.md`) but with no code yet.
-
-### Cache-box on ingress + gRPC
-
-Egress HTTP works today (Stage 1). The ingress middleware and gRPC interceptors need the same modal dispatch. Protocol-agnostic primitives (`Decision.CacheBox`, key functions, store, recorder) are already in place.
-
-### OPA-backed evaluator
-
-The `Evaluator` interface is deliberately minimal so it can be backed by multiple implementations. An `OPAEvaluator` using `github.com/open-policy-agent/opa/rego` would let manteion publish Rego policy bundles (policies + system metrics as JSON data) that the SDK polls and evaluates in-process. See `VISION.md` § Policy-Driven Experiment Loop for the argument and the adversarial policy search framing.
-
-### Topology-aware span enrichment
-
-Enrich spans with cloud-provider metadata (availability domain, fault domain, region, rack, host ID) from IMDS so trace queries can reason about physical topology ("show me all traces that crossed fault domain boundaries"). Reading the metadata is a handful of HTTP calls; designing the enrichment schema to distinguish fault-domain failure from TOR-switch failure is the interesting part.
-
-### Scoped attributes with schema constraints
-
-A schema pushed by manteion that defines allowed attribute keys, cardinality bounds per key per time window, temporary attributes with lifetimes, and type constraints. Mitigates the common Jaeger/Tempo problem where unconstrained attribute cardinality blows up storage and query performance.
-
-### Configuration version correlation
-
-Services report their current config version / feature-flag state as a resource attribute; manteion tracks version transitions and timestamps them; a Grafana annotation query overlays these on trace latency panels so "config rolled at 14:32" lines up visually with "p99 doubled at 14:33."
-
-### Cross-layer event correlation
-
-Atropos spans carry a correlation ID that links to metrics exemplars and structured log entries. When a fault fires, it records the correlation ID in the span, emits a metric exemplar with the same ID, and writes a structured log line with the ID — so a query engine can join across all three stores for a single incident.
-
-### eBPF probes for non-Go services
-
-Complement language SDKs / the protocol proxy with kernel-level syscall instrumentation (connect, accept, read, write, close). Provides infrastructure-level signals (syscall latency, connection counts, TCP retransmits) that application-level instrumentation cannot see. Open question is correlating eBPF events with OTel spans in the same process.
-
----
-
-## Future Directions
-
-Longer-horizon ideas explored in `VISION.md` and the broader faults-lab agenda.
-
-**Interventional performance attribution.** The cache-box primitive is the core; the surrounding methodology (baseline → isolation → combination experiments, two-mode decomposition, pod-placement randomization for infrastructure confounds) is detailed in `VISION.md`. A workshop paper draft lives in `docs/paper-intro-draft.md`.
-
-**Adversarial policy search.** OPA policies that react to live system metrics create feedback loops — "when CPU > 70% and queue_depth > 100, inject egress latency" — that surface cascading failures invisible to static chaos testing. The policy itself becomes a replayable test case.
-
-**Ecosystem gaps worth addressing.** Several pain points in Jaeger, Zipkin, Tempo, and the OTel Collector that atropos is positioned to address — programmatic trace diff for A/B experiments, tail-based sampling with cross-span context, root cause ranking with fault state + config versions + topology boundaries, live dependency health scores from egress interceptors, service graph with fault annotations, and tighter chaos-tracing integration than the current Chaos Toolkit + OTel stitching. Natural follow-on work once the control plane (manteion) is fully wired.
-
----
-
-## Cross-Language Portability
-
-The public API is intentionally minimal so language bindings can stay thin. For polyglot meshes (DeathStarBench, Social Network), the preferred path is the protocol-aware sidecar proxy described in `docs/plans/2026-04-19-polyglot-bindings.md` — not a full native SDK port per language.
-
-| Go (today) | Python | Java | Node/TS |
-|----|--------|------|---------|
-| `Init(ctx, opts...)` | `init(**opts)` | `Atropos.init(opts)` | `init(opts)` |
-| `Span(ctx, name, attrs...)` | `@atropos.span("name", **kw)` | `@AtroposSpan("name")` | `atropos.span("name", attrs, fn)` |
-| `IngressMiddleware(h)` | WSGI/ASGI middleware | Servlet filter | Express middleware |
-| `EgressTransport(rt)` | `requests.Session` adapter | `OkHttp` interceptor | `fetch` wrapper |
-
----
-
-## Related Repos
-
-- **`manteion-go`** — central control plane (rules, SDK registration, policy distribution, zeus proxy)
-- **`manteion-ui`** — React admin UI on top of manteion
-- **`zeus-go`** — k6 workload runner and Archer attack orchestrator
-- **`service-beds`** — Online Boutique microservices in Go, target testbed
+## Continuous integration and releases
+
+The workflows run on [Blacksmith](https://www.blacksmith.sh) runners.
+
+| Workflow | Runs on | What it does |
+|---|---|---|
+| `ci.yml` | every pull request, every push to `develop` | the checks, on arm64 |
+| `ci-x64.yml` | a pull request labelled `ci:x64`, or started by hand | the same checks, on x64 |
+| `release-preview.yml` | a pull request into `main` | prints the version the merge will release; fails until `CHANGELOG.md` has its section |
+| `release.yml` | every push to `main` | the checks, three images, a tag and a GitHub release |
+
+The checks live in `checks.yml`:
+
+- `verify`: gofmt, `go vet`, `go build`, `go test`, and the release scripts' own tests.
+- `race`: `go test -race`.
+- `openapi`: `make openapi-check`.
+- `downstream`: checks out manteion-go beside this tree and runs `go build` and `go vet` there, so a change that breaks the control plane's build fails here. It does not run manteion's tests.
+- `image` and `images`: build the sidecar, init and agent Dockerfiles and push nothing; `images` is the one result for the three builds. Both are skipped for pull requests from forks because the builds write to a shared layer cache.
+
+Actions are pinned by commit and Dependabot proposes updates for them, for Go modules and for the Dockerfiles' base images.
+
+### Releases
+
+A merge into `main` releases a version. The label on the merged pull request picks it:
+
+| Label | Bump | Example |
+|---|---|---|
+| none | minor | `v0.3.1` to `v0.4.0` |
+| `release:major` | major | `v0.3.1` to `v1.0.0` |
+| `release:patch` | patch | `v0.3.1` to `v0.3.2` |
+| `release:skip` | nothing is released | |
+
+A release pushes `atroposd`, `atropos-init` and `atropos-agent` for linux/amd64 to `ghcr.io/microfaults/atropos-go/<name>`, tagged with the version and `latest`, then creates the git tag and a GitHub release whose notes start with the version's `CHANGELOG.md` section.
+
+Before the merge, rename `## Unreleased` in `CHANGELOG.md` to `## vX.Y.Z`; `release-preview.yml` names the version and fails until that section exists.
+
+Tags are permanent. The Go module proxy keeps the first copy of a version it sees, so a bad release is followed by a patch release and its tag stays where it is. A release from `v2` on also needs the module path to end in `/v2`; the release stops if it does not.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `atropos.go`, `serve.go`, `middleware.go`, `types.go` | the root package: the in-process host and the exported wire-type aliases |
+| `grpc/` | gRPC server and client interceptors |
+| `faultparams/` | fault parameter structs, shared with manteion |
+| `internal/instrument` | the core every host builds: `Core`, `ControlSurface`, the manteion client, rule decoders, admin handlers, telemetry |
+| `internal/wire` | JSON wire shapes, re-exported by `types.go` |
+| `internal/interceptor`, `internal/evaluator` | rule evaluation, decisions, the fault registry |
+| `internal/cachebox` | replay set, record buffer, preload store, fidelity registry, recorder |
+| `internal/fault` | `inline/`, `network/` and `resource/` fault implementations |
+| `internal/trace`, `internal/metrics` | OTel attributes and decision events; Prometheus series |
+| `internal/atroposd`, `internal/proxy` | the sidecar host and its listeners |
+| `internal/agent` | the node agent |
+| `cmd/atroposd`, `cmd/atropos-agent` | the two binaries |
+| `deploy/sidecar`, `deploy/agent` | Dockerfiles, manifests and deployment notes |
+
+`types.go` aliases `internal/wire`, and manteion imports those types and `faultparams` directly. A change to a wire shape or to a parameter struct is a change to manteion's build and to the faults its catalog accepts.

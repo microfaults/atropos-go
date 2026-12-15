@@ -7,9 +7,9 @@ import (
 	"sync"
 	"time"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/fault"
-	"git.ucsc.edu/microfaults/atropos-go/internal/fault/resource"
-	"git.ucsc.edu/microfaults/atropos-go/internal/trace"
+	"github.com/microfaults/atropos-go/internal/fault"
+	"github.com/microfaults/atropos-go/internal/fault/resource"
+	"github.com/microfaults/atropos-go/internal/trace"
 
 	"go.opentelemetry.io/otel/attribute"
 )
@@ -63,7 +63,10 @@ func (s *Stress) Start(ctx context.Context) (*fault.Handle, error) {
 		return nil, err
 	}
 
-	available := AvailableCPUs()
+	available := s.Config.AvailableCPUs
+	if available <= 0 {
+		available = AvailableCPUs()
+	}
 
 	// Total CPU units to consume = TargetLoad × available CPUs.
 	// Workers = ceil(totalUnits), capped to NumCPU().

@@ -1,0 +1,44 @@
+# On a pull request into main: works out the version its merge will release
+# and fails until the release is ready to cut. That means CHANGELOG.md has a
+# section for the version (rename "## Unreleased" to "## vX.Y.Z"), and the
+# module path in go.mod suits the version's major. Reruns when labels change,
+# because the `release:*` labels pick the version.
+name: Release preview
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    runs-on: blacksmith-2vcpu-ubuntu-2404-arm
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - env:
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, fromJSON('"\n"')) }}
+        run: |
+          bump=$(printf '%s\n' "$LABELS" | bash scripts/next-version.sh --bump-from-labels)
+          if [ "$bump" = skip ]; then
+            echo "release:skip is set; merging this releases nothing." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          latest=$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)
+          version=$(bash scripts/next-version.sh "${latest:-v0.0.0}" "$bump")
+          echo "Merging this releases $version ($bump bump from ${latest:-no tag})." | tee -a "$GITHUB_STEP_SUMMARY"
+          bash scripts/check-module-major.sh "$version" go.mod
+          if ! bash scripts/changelog-section.sh "$version" CHANGELOG.md >/dev/null; then
+            echo "::error file=CHANGELOG.md::CHANGELOG.md has no '## $version' section. Rename '## Unreleased' to '## $version' in this pull request."
+            exit 1
+          fi

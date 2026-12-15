@@ -2,6 +2,7 @@ package cachebox
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -12,10 +13,11 @@ import (
 	"time"
 )
 
-// --- Store tests ---
+// --- Store conformance tests (RecordBuffer is the only Store implementation
+// left after the split-store design orphaned the LRU MemStore) ---
 
-func TestMemStore_PutGet(t *testing.T) {
-	s := NewMemStore(MemStoreConfig{})
+func TestRecordBuffer_PutGet(t *testing.T) {
+	s := NewRecordBuffer(RecordBufferConfig{})
 	entry := &Entry{
 		Key:             "k",
 		StatusCode:      200,
@@ -33,27 +35,20 @@ func TestMemStore_PutGet(t *testing.T) {
 	if got != entry {
 		t.Fatal("Get should return the exact stored entry pointer")
 	}
-	stats := s.Stats()
-	if stats.Entries != 1 {
-		t.Fatalf("entries = %d, want 1", stats.Entries)
-	}
-	if stats.Hits != 1 {
-		t.Fatalf("hits = %d, want 1", stats.Hits)
+	if s.Stats().Entries != 1 {
+		t.Fatalf("entries = %d, want 1", s.Stats().Entries)
 	}
 }
 
-func TestMemStore_Miss(t *testing.T) {
-	s := NewMemStore(MemStoreConfig{})
+func TestRecordBuffer_Miss(t *testing.T) {
+	s := NewRecordBuffer(RecordBufferConfig{})
 	if _, ok := s.Get("absent"); ok {
 		t.Fatal("expected miss on empty store")
 	}
-	if s.Stats().Misses != 1 {
-		t.Fatalf("expected 1 miss, got %d", s.Stats().Misses)
-	}
 }
 
-func TestMemStore_Replace(t *testing.T) {
-	s := NewMemStore(MemStoreConfig{})
+func TestRecordBuffer_ReplaceLatestWins(t *testing.T) {
+	s := NewRecordBuffer(RecordBufferConfig{})
 	s.Put("k", &Entry{Key: "k", Body: []byte("v1")})
 	s.Put("k", &Entry{Key: "k", Body: []byte("v2-longer")})
 	got, ok := s.Get("k")
@@ -66,14 +61,14 @@ func TestMemStore_Replace(t *testing.T) {
 	if s.Len() != 1 {
 		t.Fatalf("len = %d, want 1", s.Len())
 	}
-	// Byte accounting should reflect the larger entry.
-	if s.Stats().BytesUsed < int64(len("v2-longer")+1) {
-		t.Fatalf("bytes accounting looks wrong after replace: %d", s.Stats().BytesUsed)
+	// Same-key replace with a different body is a divergent collision.
+	if got := s.BufferStats().CollisionsDivergent; got != 1 {
+		t.Fatalf("divergent collisions = %d, want 1", got)
 	}
 }
 
-func TestMemStore_Delete(t *testing.T) {
-	s := NewMemStore(MemStoreConfig{})
+func TestRecordBuffer_Delete(t *testing.T) {
+	s := NewRecordBuffer(RecordBufferConfig{})
 	s.Put("k", &Entry{Key: "k", Body: []byte("v")})
 	s.Delete("k")
 	if _, ok := s.Get("k"); ok {
@@ -84,57 +79,34 @@ func TestMemStore_Delete(t *testing.T) {
 	}
 }
 
-func TestMemStore_LRU_Eviction(t *testing.T) {
-	s := NewMemStore(MemStoreConfig{MaxEntries: 2})
+func TestRecordBuffer_OverflowDropsNewKeyNotOld(t *testing.T) {
+	s := NewRecordBuffer(RecordBufferConfig{MaxEntries: 2})
 	s.Put("a", &Entry{Key: "a", Body: []byte("1")})
 	s.Put("b", &Entry{Key: "b", Body: []byte("2")})
-	// Touch "a" so it becomes the most recent.
-	_, _ = s.Get("a")
 	s.Put("c", &Entry{Key: "c", Body: []byte("3")})
 
-	// "b" should have been evicted (it was the oldest after touching "a").
-	if _, ok := s.Get("b"); ok {
-		t.Fatal("expected b to be evicted")
+	// Unlike an LRU, the record buffer never displaces a not-yet-pushed
+	// entry: the incoming key is dropped and counted.
+	if _, ok := s.Get("c"); ok {
+		t.Fatal("expected overflow key c to be dropped")
 	}
-	if _, ok := s.Get("a"); !ok {
-		t.Fatal("expected a to survive")
+	for _, k := range []string{"a", "b"} {
+		if _, ok := s.Get(k); !ok {
+			t.Fatalf("expected existing key %s to survive overflow", k)
+		}
 	}
-	if _, ok := s.Get("c"); !ok {
-		t.Fatal("expected c to survive")
-	}
-	if s.Stats().Evictions != 1 {
-		t.Fatalf("evictions = %d, want 1", s.Stats().Evictions)
-	}
-}
-
-func TestMemStore_TTL_LazyExpiry(t *testing.T) {
-	s := NewMemStore(MemStoreConfig{TTL: 20 * time.Millisecond})
-	s.Put("k", &Entry{Key: "k", Body: []byte("v"), RecordedAt: time.Now()})
-
-	// Fresh get succeeds.
-	if _, ok := s.Get("k"); !ok {
-		t.Fatal("expected fresh entry to hit")
-	}
-	time.Sleep(30 * time.Millisecond)
-	if _, ok := s.Get("k"); ok {
-		t.Fatal("expected stale entry to miss")
-	}
-	// The expired entry should have been removed as a side effect of Get.
-	if s.Len() != 0 {
-		t.Fatalf("expected empty after lazy eviction, got %d", s.Len())
+	if got := s.BufferStats().OverflowDropped; got != 1 {
+		t.Fatalf("overflow dropped = %d, want 1", got)
 	}
 }
 
-func TestMemStore_Clear(t *testing.T) {
-	s := NewMemStore(MemStoreConfig{})
+func TestRecordBuffer_Clear(t *testing.T) {
+	s := NewRecordBuffer(RecordBufferConfig{})
 	s.Put("a", &Entry{Key: "a", Body: []byte("1")})
 	s.Put("b", &Entry{Key: "b", Body: []byte("2")})
 	s.Clear()
 	if s.Len() != 0 {
 		t.Fatal("expected empty after Clear")
-	}
-	if s.Stats().BytesUsed != 0 {
-		t.Fatal("expected zero bytes after Clear")
 	}
 }
 
@@ -288,10 +260,21 @@ func TestDistributionDelaySource_SetParamsSwitchesMode(t *testing.T) {
 	}
 }
 
+func TestDistributionDelaySource_Params(t *testing.T) {
+	d := NewDistributionDelaySource(math.Log(1000), 0.2, 3)
+	if mu, sigma := d.Params(); mu != math.Log(1000) || sigma != 0.2 {
+		t.Fatalf("Params() = (%v, %v), want (%v, 0.2)", mu, sigma, math.Log(1000))
+	}
+	d.SetParams(1.5, 0.75)
+	if mu, sigma := d.Params(); mu != 1.5 || sigma != 0.75 {
+		t.Fatalf("Params() after SetParams = (%v, %v), want (1.5, 0.75)", mu, sigma)
+	}
+}
+
 // --- Recorder tests ---
 
 func TestRecorder_BasicFlow(t *testing.T) {
-	s := NewMemStore(MemStoreConfig{})
+	s := NewRecordBuffer(RecordBufferConfig{})
 	r := NewRecorder(RecorderConfig{
 		Store:   s,
 		KeyFunc: KeyFuncFor(KeyStrategyExact),
@@ -362,7 +345,7 @@ func TestRecorder_BackpressureDrops(t *testing.T) {
 }
 
 func TestRecorder_RecordAfterStopIsNoop(t *testing.T) {
-	s := NewMemStore(MemStoreConfig{})
+	s := NewRecordBuffer(RecordBufferConfig{})
 	r := NewRecorder(RecorderConfig{
 		Store:   s,
 		KeyFunc: KeyFuncFor(KeyStrategyExact),
@@ -377,7 +360,7 @@ func TestRecorder_RecordAfterStopIsNoop(t *testing.T) {
 }
 
 func TestRecorder_PushHook(t *testing.T) {
-	s := NewMemStore(MemStoreConfig{})
+	s := NewRecordBuffer(RecordBufferConfig{})
 	var pushed []string
 	var mu sync.Mutex
 	push := func(key string, _ *Entry) {
@@ -429,9 +412,9 @@ func (b *blockingStore) Put(string, *Entry) {
 	<-b.release
 }
 
-func (b *blockingStore) Delete(string)  {}
-func (b *blockingStore) Len() int       { return 0 }
-func (b *blockingStore) Clear()         {}
+func (b *blockingStore) Delete(string) {}
+func (b *blockingStore) Len() int      { return 0 }
+func (b *blockingStore) Clear()        {}
 func (b *blockingStore) Stats() StoreStats {
 	return StoreStats{}
 }
@@ -449,8 +432,11 @@ func TestNewDefaults(t *testing.T) {
 	if cb.MaxBodyBytes() != DefaultMaxBodyBytes {
 		t.Fatalf("default body cap = %d, want %d", cb.MaxBodyBytes(), DefaultMaxBodyBytes)
 	}
-	if cb.NeedsRequestBody() {
-		t.Fatal("default strategy should not need body")
+	// canonical_v2 is the default strategy (design doc Q3) and it folds the
+	// body into the key, so the default now needs it -- unlike the old
+	// "exact" default.
+	if !cb.NeedsRequestBody() {
+		t.Fatal("default strategy (canonical_v2) should need body")
 	}
 	if cb.OTelCaptureLimit() != 0 {
 		t.Fatal("otel capture should be disabled by default")
@@ -505,9 +491,14 @@ func TestBufferRequestBody_Nil(t *testing.T) {
 	}
 }
 
-func TestCacheBox_LookupAndRecord(t *testing.T) {
+// TestCacheBox_RecordDoesNotFeedLookup pins the record/replay split
+// (design doc Q4, INV-4): Record populates the record-side buffer only.
+// Lookup consults exclusively the ReplaySet, so a recorded entry is never
+// visible to a replay decision -- see TestCacheBox_InstallReplaySetFeedsLookup
+// for the only path that does make an entry visible.
+func TestCacheBox_RecordDoesNotFeedLookup(t *testing.T) {
 	cb := New(Config{
-		Store:       NewMemStore(MemStoreConfig{}),
+		Store:       NewRecordBuffer(RecordBufferConfig{}),
 		KeyStrategy: KeyStrategyExact,
 	})
 	defer cb.Stop()
@@ -516,7 +507,7 @@ func TestCacheBox_LookupAndRecord(t *testing.T) {
 	key := cb.DeriveKey(req, nil)
 
 	if _, ok := cb.Lookup(key); ok {
-		t.Fatal("unexpected hit on empty store")
+		t.Fatal("unexpected hit on empty replay set")
 	}
 
 	cb.Record(CacheRecord{
@@ -527,17 +518,52 @@ func TestCacheBox_LookupAndRecord(t *testing.T) {
 		ObservedLatency: 50 * time.Microsecond,
 		Timestamp:       time.Now(),
 	})
-	cb.Stop() // drains pending
+	cb.Stop() // drains pending into the record buffer
+
+	if _, ok := cb.Lookup(key); ok {
+		t.Fatal("Record must not make an entry visible to Lookup (INV-4)")
+	}
+	if got := cb.Store().Len(); got != 1 {
+		t.Fatalf("expected the record buffer to hold 1 entry, got %d", got)
+	}
+}
+
+func TestCacheBox_InstallReplaySetFeedsLookup(t *testing.T) {
+	cb := New(Config{KeyStrategy: KeyStrategyExact})
+	defer cb.Stop()
+
+	req := mustRequest(t, "GET", "http://svc/items")
+	key := cb.DeriveKey(req, nil)
+
+	if _, ok := cb.Lookup(key); ok {
+		t.Fatal("unexpected hit before install")
+	}
+
+	cb.InstallReplaySet("exp-1:phase-1", map[string]*Entry{
+		key: {
+			Key:             key,
+			StatusCode:      200,
+			Body:            []byte("payload"),
+			ObservedLatency: 50 * time.Microsecond,
+			RecordedAt:      time.Now(),
+		},
+	})
 
 	entry, ok := cb.Lookup(key)
 	if !ok {
-		t.Fatal("expected hit after record")
+		t.Fatal("expected hit after install")
 	}
 	if string(entry.Body) != "payload" {
 		t.Fatalf("unexpected body %q", entry.Body)
 	}
 	if entry.ObservedLatency != 50*time.Microsecond {
 		t.Fatalf("unexpected latency %s", entry.ObservedLatency)
+	}
+	if got := cb.ReplaySetLen(); got != 1 {
+		t.Fatalf("ReplaySetLen = %d, want 1", got)
+	}
+	if got := cb.ReplaySetPhaseKey(); got != "exp-1:phase-1" {
+		t.Fatalf("ReplaySetPhaseKey = %q, want exp-1:phase-1", got)
 	}
 }
 
@@ -559,6 +585,199 @@ func TestCacheBox_SetDelaySource(t *testing.T) {
 	if got <= 0 {
 		t.Fatalf("expected positive fitted sample, got %s", got)
 	}
+}
+
+func TestCacheBox_ScopedDelaySource_AppliesOnlyToMatchingPair(t *testing.T) {
+	cb := New(Config{})
+	defer cb.Stop()
+	cb.SetScopedDelaySource(NewDistributionDelaySource(math.Log(1000), 0.2, 3), PhasePair{ExperimentID: "exp-1", PhaseID: "phase-1"})
+	entry := &Entry{ObservedLatency: 7 * time.Millisecond}
+
+	same := &CacheBoxContext{ExperimentID: "exp-1", PhaseID: "phase-1"}
+	if got := cb.SampleDelayFor(same, entry); got <= 0 || got == 7*time.Millisecond {
+		t.Fatalf("matching pair must sample the fitted distribution, got %s", got)
+	}
+	other := &CacheBoxContext{ExperimentID: "exp-1", PhaseID: "phase-2"}
+	if got := cb.SampleDelayFor(other, entry); got != 7*time.Millisecond {
+		t.Fatalf("other pair must fall back to the observed latency, got %s", got)
+	}
+	if got := cb.SampleDelayFor(nil, entry); got != 7*time.Millisecond {
+		t.Fatalf("no context under a scoped source must fall back to observed, got %s", got)
+	}
+	s := cb.Stats().Delay
+	if !s.Installed || s.ExperimentID != "exp-1" || s.PhaseID != "phase-1" || s.Mu != math.Log(1000) || s.Sigma != 0.2 {
+		t.Fatalf("Stats().Delay = %+v", s)
+	}
+}
+
+func TestCacheBox_ClearDelaySource_RestoresObserved(t *testing.T) {
+	cb := New(Config{})
+	defer cb.Stop()
+	cb.SetScopedDelaySource(NewDistributionDelaySource(math.Log(1000), 0.2, 3), PhasePair{ExperimentID: "exp-1", PhaseID: "phase-1"})
+	cb.ClearDelaySource()
+	entry := &Entry{ObservedLatency: 7 * time.Millisecond}
+	if got := cb.SampleDelayFor(&CacheBoxContext{ExperimentID: "exp-1", PhaseID: "phase-1"}, entry); got != 7*time.Millisecond {
+		t.Fatalf("cleared source must be the observed latency, got %s", got)
+	}
+	if s := cb.Stats().Delay; s.Installed || s.ExperimentID != "" {
+		t.Fatalf("Stats().Delay after clear = %+v", s)
+	}
+}
+
+// SetDelaySource keeps its pre-scope contract: the source applies to every
+// replay (any context, or none), and installing one over a scoped source
+// drops the scope.
+func TestCacheBox_SetDelaySource_IsUnscoped(t *testing.T) {
+	cb := New(Config{})
+	defer cb.Stop()
+	entry := &Entry{ObservedLatency: 7 * time.Millisecond}
+
+	cb.SetScopedDelaySource(NewDistributionDelaySource(math.Log(1000), 0.2, 3), PhasePair{ExperimentID: "exp-1", PhaseID: "phase-1"})
+	cb.SetDelaySource(NewDistributionDelaySource(math.Log(1000), 0.2, 4))
+
+	for name, cbCtx := range map[string]*CacheBoxContext{
+		"nil context":    nil,
+		"previous scope": {ExperimentID: "exp-1", PhaseID: "phase-1"},
+		"other pair":     {ExperimentID: "exp-2", PhaseID: "phase-2"},
+	} {
+		if got := cb.SampleDelayFor(cbCtx, entry); got <= 0 || got == 7*time.Millisecond {
+			t.Errorf("%s: an unscoped source must sample the fitted distribution, got %s", name, got)
+		}
+	}
+	if got := cb.SampleDelay(entry); got <= 0 || got == 7*time.Millisecond {
+		t.Errorf("SampleDelay must reach an unscoped source, got %s", got)
+	}
+	if s := cb.Stats().Delay; !s.Installed || s.ExperimentID != "" || s.PhaseID != "" {
+		t.Fatalf("Stats().Delay = %+v, want installed and unscoped", s)
+	}
+}
+
+// A scope with either id empty has no attributable identity (PhasePair.isZero),
+// so it is unscoped -- and is reported as such, not as a half-filled pair the
+// source does not actually honour.
+func TestCacheBox_SetScopedDelaySource_PartialScopeIsUnscoped(t *testing.T) {
+	entry := &Entry{ObservedLatency: 7 * time.Millisecond}
+	for _, scope := range []PhasePair{{ExperimentID: "exp-1"}, {PhaseID: "phase-1"}} {
+		cb := New(Config{})
+		cb.SetScopedDelaySource(NewDistributionDelaySource(math.Log(1000), 0.2, 3), scope)
+		if got := cb.SampleDelayFor(&CacheBoxContext{ExperimentID: "exp-9", PhaseID: "phase-9"}, entry); got <= 0 || got == 7*time.Millisecond {
+			t.Errorf("scope %+v: a partial scope must behave as unscoped, got %s", scope, got)
+		}
+		if s := cb.Stats().Delay; !s.Installed || s.ExperimentID != "" || s.PhaseID != "" {
+			t.Errorf("scope %+v: Stats().Delay = %+v, want installed and unscoped", scope, s)
+		}
+		cb.Stop()
+	}
+}
+
+// A nil source is ignored -- scope included -- exactly as SetDelaySource(nil)
+// always was: the installed source and its scope stay put.
+func TestCacheBox_SetScopedDelaySource_NilIsNoop(t *testing.T) {
+	cb := New(Config{})
+	defer cb.Stop()
+	cb.SetScopedDelaySource(NewDistributionDelaySource(math.Log(1000), 0.2, 3), PhasePair{ExperimentID: "exp-1", PhaseID: "phase-1"})
+	cb.SetScopedDelaySource(nil, PhasePair{ExperimentID: "exp-2", PhaseID: "phase-2"})
+	cb.SetDelaySource(nil)
+	if s := cb.Stats().Delay; !s.Installed || s.ExperimentID != "exp-1" || s.PhaseID != "phase-1" {
+		t.Fatalf("a nil source must leave the installed source and scope alone, Stats().Delay = %+v", s)
+	}
+}
+
+// Stats().Delay.Installed means "a fitted *DistributionDelaySource is
+// installed": the default observed-latency source reads as not installed.
+// A scope set with some other DelaySource still gates it and is still reported.
+func TestCacheBox_Stats_DelayInstalledOnlyForDistributionSource(t *testing.T) {
+	cb := New(Config{})
+	defer cb.Stop()
+	if s := cb.Stats().Delay; s != (DelayStats{}) {
+		t.Fatalf("default Stats().Delay = %+v, want the zero value", s)
+	}
+	cb.SetScopedDelaySource(ObservedDelaySource{}, PhasePair{ExperimentID: "exp-1", PhaseID: "phase-1"})
+	if s := cb.Stats().Delay; s.Installed || s.Mu != 0 || s.Sigma != 0 || s.ExperimentID != "exp-1" || s.PhaseID != "phase-1" {
+		t.Fatalf("Stats().Delay with a non-distribution source = %+v", s)
+	}
+}
+
+// TestCacheBox_DelaySourceSwapIsAtomic hammers source swaps against samplers
+// and stats readers (run it under -race). A source and its scope are replaced
+// as one: a sampler scoped to pair A may only ever see A's delay band or the
+// observed latency -- B's band would mean the new source met the old scope --
+// and every Stats().Delay snapshot must pair a scope with that scope's own
+// fit.
+func TestCacheBox_DelaySourceSwapIsAtomic(t *testing.T) {
+	const (
+		observed = 7 * time.Millisecond
+		iters    = 20000
+	)
+	var (
+		muA   = math.Log(100000) // ln(microseconds): ~100ms, sigma 0.01 keeps it in 90-110ms
+		muB   = math.Log(200000) // ~200ms, 180-220ms
+		pairA = PhasePair{ExperimentID: "exp-1", PhaseID: "phase-A"}
+		pairB = PhasePair{ExperimentID: "exp-1", PhaseID: "phase-B"}
+		entry = &Entry{ObservedLatency: observed}
+	)
+	inBand := func(d, centre time.Duration) bool { return d >= centre*9/10 && d <= centre*11/10 }
+
+	cb := New(Config{})
+	defer cb.Stop()
+
+	stop := make(chan struct{})
+	var writer sync.WaitGroup
+	writer.Add(1)
+	go func() {
+		defer writer.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			switch i % 3 {
+			case 0:
+				cb.SetScopedDelaySource(NewDistributionDelaySource(muA, 0.01, uint64(i)), pairA)
+			case 1:
+				cb.SetScopedDelaySource(NewDistributionDelaySource(muB, 0.01, uint64(i)), pairB)
+			default:
+				cb.ClearDelaySource()
+			}
+		}
+	}()
+
+	var readers sync.WaitGroup
+	sampler := func(name string, cbCtx *CacheBoxContext, allowed func(time.Duration) bool) {
+		defer readers.Done()
+		for i := 0; i < iters; i++ {
+			if got := cb.SampleDelayFor(cbCtx, entry); got != observed && !allowed(got) {
+				t.Errorf("%s sampler saw %s: neither its own band nor the observed latency", name, got)
+				return
+			}
+		}
+	}
+	readers.Add(3)
+	go sampler("pair A", &CacheBoxContext{ExperimentID: pairA.ExperimentID, PhaseID: pairA.PhaseID}, func(d time.Duration) bool { return inBand(d, 100*time.Millisecond) })
+	go sampler("pair B", &CacheBoxContext{ExperimentID: pairB.ExperimentID, PhaseID: pairB.PhaseID}, func(d time.Duration) bool { return inBand(d, 200*time.Millisecond) })
+	go sampler("no context", nil, func(time.Duration) bool { return false })
+
+	readers.Add(1)
+	go func() {
+		defer readers.Done()
+		for i := 0; i < iters; i++ {
+			s := cb.Stats().Delay
+			scope := PhasePair{ExperimentID: s.ExperimentID, PhaseID: s.PhaseID}
+			switch {
+			case !s.Installed && scope == (PhasePair{}): // cleared (or not yet installed)
+			case s.Installed && scope == pairA && s.Mu == muA && s.Sigma == 0.01:
+			case s.Installed && scope == pairB && s.Mu == muB && s.Sigma == 0.01:
+			default:
+				t.Errorf("torn Stats().Delay snapshot: %+v", s)
+				return
+			}
+		}
+	}()
+
+	readers.Wait()
+	close(stop)
+	writer.Wait()
 }
 
 func TestCacheBox_CustomKeyFuncOverridesStrategy(t *testing.T) {
@@ -587,5 +806,119 @@ func TestEntry_SizeCountsBodyAndHeader(t *testing.T) {
 	}
 	if (*Entry)(nil).Size() != 0 {
 		t.Fatal("nil entry Size should be 0")
+	}
+}
+
+// --- ReplaySet / RecordBuffer split tests (ATRO-4, design doc Q4/INV-4) ---
+
+func TestReplaySet_NoEvictionUnderRecordPressure(t *testing.T) {
+	cb := New(Config{
+		Store:       NewRecordBuffer(RecordBufferConfig{MaxEntries: 10}),
+		KeyStrategy: KeyStrategyExact,
+	})
+	defer cb.Stop()
+
+	const n = 20
+	installed := make(map[string]*Entry, n)
+	for i := 0; i < n; i++ {
+		key := fmt.Sprintf("preloaded-%d", i)
+		installed[key] = &Entry{Key: key, StatusCode: 200, Body: []byte("v")}
+	}
+	cb.InstallReplaySet("exp-1:phase-1", installed)
+
+	// Hammer Record with 10x the RecordBuffer's capacity. None of this
+	// pressure has any path to the installed replay set -- they are
+	// disjoint structures (INV-4).
+	for i := 0; i < 10*n; i++ {
+		req := mustRequest(t, "GET", fmt.Sprintf("http://svc/x%d", i))
+		cb.Record(CacheRecord{
+			Request:        req,
+			StatusCode:     200,
+			ResponseHeader: http.Header{},
+			ResponseBody:   []byte("record-pressure"),
+			Timestamp:      time.Now(),
+		})
+	}
+	cb.Stop()
+
+	for key := range installed {
+		if _, ok := cb.Lookup(key); !ok {
+			t.Fatalf("preloaded entry %q evicted under record pressure", key)
+		}
+	}
+	if got := cb.ReplaySetLen(); got != n {
+		t.Fatalf("ReplaySetLen = %d, want %d", got, n)
+	}
+}
+
+func TestReplaySet_AtomicSwapReplaces(t *testing.T) {
+	rs := NewReplaySet()
+	rs.Install("exp-1:phase-1", map[string]*Entry{
+		"a": {Key: "a", Body: []byte("old")},
+	})
+	if _, ok := rs.Get("a"); !ok {
+		t.Fatal("expected hit after first install")
+	}
+
+	rs.Install("exp-1:phase-2", map[string]*Entry{
+		"b": {Key: "b", Body: []byte("new")},
+	})
+
+	if _, ok := rs.Get("a"); ok {
+		t.Fatal("old phase's entry must be unreachable after swap, not merged")
+	}
+	entry, ok := rs.Get("b")
+	if !ok || string(entry.Body) != "new" {
+		t.Fatalf("expected new phase's entry after swap, got %+v ok=%v", entry, ok)
+	}
+	if got := rs.PhaseKey(); got != "exp-1:phase-2" {
+		t.Fatalf("PhaseKey = %q, want exp-1:phase-2", got)
+	}
+	if got := rs.Len(); got != 1 {
+		t.Fatalf("Len = %d, want 1 -- swap must replace, not merge", got)
+	}
+}
+
+func TestRecord_CollisionCountersDivergentVsIdentical(t *testing.T) {
+	cb := New(Config{KeyStrategy: KeyStrategyExact})
+	defer cb.Stop()
+
+	req := mustRequest(t, "GET", "http://svc/items")
+
+	// Baseline.
+	cb.Record(CacheRecord{
+		Request: req, StatusCode: 200,
+		ResponseHeader: http.Header{}, ResponseBody: []byte("v1"),
+		Timestamp: time.Now(),
+	})
+	// Identical repeat: same status + same body.
+	cb.Record(CacheRecord{
+		Request: req, StatusCode: 200,
+		ResponseHeader: http.Header{}, ResponseBody: []byte("v1"),
+		Timestamp: time.Now(),
+	})
+	// Divergent: same key, different body.
+	cb.Record(CacheRecord{
+		Request: req, StatusCode: 200,
+		ResponseHeader: http.Header{}, ResponseBody: []byte("v2-different"),
+		Timestamp: time.Now(),
+	})
+	// Divergent: same key, different status.
+	cb.Record(CacheRecord{
+		Request: req, StatusCode: 404,
+		ResponseHeader: http.Header{}, ResponseBody: []byte("v2-different"),
+		Timestamp: time.Now(),
+	})
+	cb.Stop()
+
+	stats := cb.Stats().RecordBuffer
+	if stats.CollisionsIdentical != 1 {
+		t.Fatalf("CollisionsIdentical = %d, want 1", stats.CollisionsIdentical)
+	}
+	if stats.CollisionsDivergent != 2 {
+		t.Fatalf("CollisionsDivergent = %d, want 2", stats.CollisionsDivergent)
+	}
+	if stats.Entries != 1 {
+		t.Fatalf("Entries = %d, want 1 (latest-wins, same key)", stats.Entries)
 	}
 }

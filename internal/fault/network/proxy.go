@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	fault "git.ucsc.edu/microfaults/atropos-go/internal/fault"
-	"git.ucsc.edu/microfaults/atropos-go/internal/trace"
+	fault "github.com/microfaults/atropos-go/internal/fault"
+	"github.com/microfaults/atropos-go/internal/trace"
 
 	"go.opentelemetry.io/otel/attribute"
 )

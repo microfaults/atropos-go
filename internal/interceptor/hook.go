@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/evaluator"
-	fault "git.ucsc.edu/microfaults/atropos-go/internal/fault"
-	"git.ucsc.edu/microfaults/atropos-go/internal/trace"
+	"github.com/microfaults/atropos-go/internal/evaluator"
+	fault "github.com/microfaults/atropos-go/internal/fault"
+	"github.com/microfaults/atropos-go/internal/trace"
 
 	"go.opentelemetry.io/otel/attribute"
 )
@@ -41,7 +41,7 @@ func (i *Interceptor) Hook(ctx context.Context, name string, labels map[string]s
 		return ctx, hookSpan, cr, err
 	}
 
-	if cr.Handle != nil {
+	if cr.Handle != nil || cr.Joined {
 		hookSpan.AddEvent(trace.EventFaultInjected,
 			attribute.String(trace.AttrFaultType, fmt.Sprintf("%T", cr.Decision.Fault)),
 			attribute.String(trace.AttrFaultReason, cr.Decision.Reason),

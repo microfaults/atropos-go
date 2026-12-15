@@ -10,9 +10,9 @@ import (
 	"syscall"
 	"time"
 
-	"git.ucsc.edu/microfaults/atropos-go/internal/fault"
-	"git.ucsc.edu/microfaults/atropos-go/internal/fault/resource"
-	"git.ucsc.edu/microfaults/atropos-go/internal/fault/resource/cpu"
+	"github.com/microfaults/atropos-go/internal/fault"
+	"github.com/microfaults/atropos-go/internal/fault/resource"
+	"github.com/microfaults/atropos-go/internal/fault/resource/cpu"
 )
 
 func main() {

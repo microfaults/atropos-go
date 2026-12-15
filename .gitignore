@@ -19,6 +19,7 @@
 coverage.*
 *.coverprofile
 profile.cov
+.gocache/
 
 # Dependency directories (remove the comment below to include it)
 # vendor/
@@ -36,3 +37,6 @@ go.work.sum
 
 # Plugin scratch (superpowers)
 docs/superpowers/
+
+# Local agent worktrees and settings
+.claude/
