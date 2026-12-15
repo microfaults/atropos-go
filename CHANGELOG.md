@@ -4,6 +4,8 @@ All notable changes to atropos-go are documented in this file.
 
 ## Unreleased
 
+## v0.2.0 — 2026-12-14
+
 ### Changed — Module path (breaking for consumers)
 
 - **`github.com/microfaults/atropos-go`.** The module path was `git.ucsc.edu/microfaults/atropos-go`. A consumer replaces the path in its imports and in `go.mod`:
